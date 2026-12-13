@@ -47,6 +47,7 @@ class StationDetailCoordinator(
     private val effectivePhotoProvider: StationPhotoProvider =
         photoProvider ?: Tier1EvcsStationPhotoProvider(resolver)
     private val photoResolutionGeneration = AtomicLong(0L)
+    private val detailLoadGeneration = AtomicLong(0L)
 
     private val _stationDetailState = MutableStateFlow(StationDetailUiState())
     val stationDetailState: StateFlow<StationDetailUiState> = _stationDetailState.asStateFlow()
@@ -55,6 +56,9 @@ class StationDetailCoordinator(
         private set
 
     var photoJob: Job? = null
+        private set
+
+    var telemetryPingJob: Job? = null
         private set
 
     /**
@@ -89,6 +93,8 @@ class StationDetailCoordinator(
     fun selectStationForDetail(station: Station): Job {
         activeJob?.cancel()
         photoJob?.cancel()
+        telemetryPingJob?.cancel()
+        telemetryPingJob = null
 
         // Instant Opening (0ms) synchronously
         val initialPorts = deriveInitialPortStatuses(station)
@@ -120,6 +126,8 @@ class StationDetailCoordinator(
         }
         activeJob?.cancel()
         photoJob?.cancel()
+        telemetryPingJob?.cancel()
+        telemetryPingJob = null
 
         _stationDetailState.update {
             it.copy(
@@ -145,10 +153,13 @@ class StationDetailCoordinator(
      */
     fun dismissStationDetail() {
         photoResolutionGeneration.incrementAndGet()
+        detailLoadGeneration.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
         photoJob?.cancel()
         photoJob = null
+        telemetryPingJob?.cancel()
+        telemetryPingJob = null
         _stationDetailState.value = StationDetailUiState()
     }
 
@@ -249,14 +260,32 @@ class StationDetailCoordinator(
         }
     }
 
+    private inline fun updateStateIfCurrent(
+        generation: Long,
+        stationId: String,
+        crossinline transform: (StationDetailUiState) -> StationDetailUiState
+    ) {
+        _stationDetailState.update { current ->
+            if (detailLoadGeneration.get() == generation &&
+                current.station?.id?.equals(stationId, ignoreCase = true) == true
+            ) {
+                transform(current)
+            } else {
+                current
+            }
+        }
+    }
+
     private suspend fun loadStationDetails(station: Station) {
+        val generation = detailLoadGeneration.incrementAndGet()
+
         if (photoJob == null && station.images.isEmpty()) {
             launchPhotoResolution(station)
         }
 
         // AC / Partner Station Safety: bypass token fetching for third-party or pure AC stations
         if (isNonVinFastOrAc(station)) {
-            _stationDetailState.update {
+            updateStateIfCurrent(generation, station.id) {
                 it.copy(
                     isLoadingTelemetry = false,
                     isLoadingStats = false,
@@ -277,7 +306,7 @@ class StationDetailCoordinator(
                 if (ex is CancellationException) throw ex
                 val msg = ex?.message.orEmpty()
                 val is404OrMissing = msg.contains("404") || msg.contains("Not Found", ignoreCase = true)
-                _stationDetailState.update {
+                updateStateIfCurrent(generation, station.id) {
                     it.copy(
                         isLoadingTelemetry = false,
                         isLoadingStats = false,
@@ -289,7 +318,7 @@ class StationDetailCoordinator(
             }
 
             val tokens = tokensResult.getOrThrow()
-            _stationDetailState.update {
+            updateStateIfCurrent(generation, station.id) {
                 it.copy(rating = tokens.rating)
             }
 
@@ -301,16 +330,28 @@ class StationDetailCoordinator(
                 if (chargingResult.isSuccess) {
                     val telemetry = chargingResult.getOrThrow()
                     val derivedPorts = if (station.powers.isNotEmpty()) {
-                        StationTelemetryParser.derivePortStatuses(station.powers, telemetry.busyByKw)
+                        StationTelemetryParser.derivePortStatuses(
+                            powers = station.powers,
+                            busyByKw = telemetry.busyByKw,
+                            hasLiveTelemetry = telemetry.hasLiveTelemetry,
+                            depotMaint = telemetry.depotMaint,
+                            maintPorts = telemetry.maintPorts
+                        )
                     } else {
-                        StationTelemetryParser.derivePortStatuses(station.connectors, telemetry.busyByKw)
+                        StationTelemetryParser.derivePortStatuses(
+                            connectors = station.connectors,
+                            busyByKw = telemetry.busyByKw,
+                            hasLiveTelemetry = telemetry.hasLiveTelemetry,
+                            depotMaint = telemetry.depotMaint,
+                            maintPorts = telemetry.maintPorts
+                        )
                     }
                     val livePorts = if (derivedPorts.isEmpty() && !telemetry.portsHtml.isNullOrBlank()) {
                         StationTelemetryParser.parsePortsHtml(telemetry.portsHtml)
                     } else {
                         derivedPorts
                     }
-                    _stationDetailState.update {
+                    updateStateIfCurrent(generation, station.id) {
                         it.copy(
                             isLoadingTelemetry = false,
                             telemetry = telemetry,
@@ -319,23 +360,28 @@ class StationDetailCoordinator(
                         )
                     }
 
-                    // Stage 3: Telemetry Ping fire-and-forget
-                    val totalBusy = if (telemetry.totalPorts > 0 || telemetry.charging > 0) {
-                        telemetry.charging
-                    } else {
-                        livePorts.sumOf { it.busyCount }
-                    }
-                    coroutineScope.launch(ioDispatcher) {
-                        try {
-                            telemetryRepository.sendTelemetryUpdate(
-                                stationId = station.id,
-                                apiToken = tokens.apiToken,
-                                totalBusy = totalBusy,
-                                chargingKw = telemetry.busyByKw,
-                                uToken = telemetry.uToken
-                            )
-                        } catch (_: Exception) {
-                            // Ignored: fire-and-forget
+                    // Stage 3: Telemetry Ping fire-and-forget (tracked for cancellation)
+                    if (detailLoadGeneration.get() == generation) {
+                        val totalBusy = if (telemetry.totalPorts > 0 || telemetry.charging > 0) {
+                            telemetry.charging
+                        } else {
+                            livePorts.sumOf { it.busyCount }
+                        }
+                        telemetryPingJob?.cancel()
+                        telemetryPingJob = coroutineScope.launch(ioDispatcher) {
+                            try {
+                                telemetryRepository.sendTelemetryUpdate(
+                                    stationId = station.id,
+                                    apiToken = tokens.apiToken,
+                                    totalBusy = totalBusy,
+                                    chargingKw = telemetry.busyByKw,
+                                    uToken = telemetry.uToken
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Ignored: fire-and-forget
+                            }
                         }
                     }
 
@@ -351,28 +397,36 @@ class StationDetailCoordinator(
                                     val effectiveTotalPorts = telemetry.totalPorts.takeIf { it > 0 }
                                         ?: station.dcTotalPlugsOrFallback()
                                     val stats = telemetryRepository.calculate24hStats(history, effectiveTotalPorts)
-                                    _stationDetailState.update {
+                                    updateStateIfCurrent(generation, station.id) {
                                         it.copy(
                                             isLoadingStats = false,
                                             stats24h = stats
                                         )
                                     }
                                 } else {
-                                    _stationDetailState.update { it.copy(isLoadingStats = false, stats24h = null) }
+                                    updateStateIfCurrent(generation, station.id) {
+                                        it.copy(isLoadingStats = false, stats24h = null)
+                                    }
                                 }
                             } else {
-                                _stationDetailState.update { it.copy(isLoadingStats = false, stats24h = null) }
+                                updateStateIfCurrent(generation, station.id) {
+                                    it.copy(isLoadingStats = false, stats24h = null)
+                                }
                             }
                         } ?: run {
-                            _stationDetailState.update { it.copy(isLoadingStats = false, stats24h = null) }
+                            updateStateIfCurrent(generation, station.id) {
+                                it.copy(isLoadingStats = false, stats24h = null)
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        _stationDetailState.update { it.copy(isLoadingStats = false, stats24h = null) }
+                        updateStateIfCurrent(generation, station.id) {
+                            it.copy(isLoadingStats = false, stats24h = null)
+                        }
                     }
                 } else {
-                    _stationDetailState.update {
+                    updateStateIfCurrent(generation, station.id) {
                         it.copy(
                             isLoadingTelemetry = false,
                             isLoadingStats = false
@@ -382,7 +436,7 @@ class StationDetailCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _stationDetailState.update {
+                updateStateIfCurrent(generation, station.id) {
                     it.copy(
                         isLoadingTelemetry = false,
                         isLoadingStats = false
@@ -392,7 +446,7 @@ class StationDetailCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _stationDetailState.update {
+            updateStateIfCurrent(generation, station.id) {
                 it.copy(
                     isLoadingTelemetry = false,
                     isLoadingStats = false,
@@ -401,7 +455,7 @@ class StationDetailCoordinator(
                 )
             }
         } finally {
-            _stationDetailState.update {
+            updateStateIfCurrent(generation, station.id) {
                 it.copy(isRefreshing = false)
             }
         }

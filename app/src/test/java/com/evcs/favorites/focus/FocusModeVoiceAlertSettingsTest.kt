@@ -216,13 +216,13 @@ class FocusModeVoiceAlertSettingsTest {
         )
 
         assertNotNull("Alternative station found when target is 0 must trigger alert", alert)
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, alert)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, alert?.type)
         assertTrue(
             "Text must contain Vietnamese alternative notice",
-            alert!!.text.startsWith("Trạm hiện tại đã hết trụ. Đã tìm thấy trạm thay thế")
+            alert!!.text.startsWith("Trạm bạn muốn tới hiện tại đã hết cổng. Gợi ý đổi sang")
         )
         assertEquals(
-            "Trạm hiện tại đã hết trụ. Đã tìm thấy trạm thay thế cách 1.5 km còn 4 trụ trống.",
+            "Trạm bạn muốn tới hiện tại đã hết cổng. Gợi ý đổi sang VinFast Landmark 81, cách 1.5 cây số, đi mất 1 phút, còn 4 cổng 150kW",
             alert.text
         )
 
@@ -235,14 +235,14 @@ class FocusModeVoiceAlertSettingsTest {
         )
         assertNull("Alternative alert within 20s must be debounced", debouncedAlert)
 
-        // After debounce window expires
+        // After debounce window expires, same (target, alt) pair remains suppressed (one-shot anti-spam)
         clockTime += 25_000L
         val nextAlert = policy.evaluateAlternativeStation(
             targetSlots = 0,
             recommendation = recommendation,
             timestamp = clockTime
         )
-        assertNotNull("Alternative alert after debounce window must trigger", nextAlert)
+        assertNull("Repeated alternative alert for same pair must be suppressed", nextAlert)
     }
 
     // =========================================================================
@@ -267,7 +267,7 @@ class FocusModeVoiceAlertSettingsTest {
         clockTime += 5_000L
         val alert = policy.evaluateProximity(1.8, clockTime)
         assertNotNull("Crossing below 2.0km boundary must trigger proximity alert", alert)
-        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER, alert)
+        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER.type, alert?.type)
         assertTrue(
             "Text must contain proximity notice",
             alert!!.text.startsWith("Sắp đến trạm sạc, còn")
@@ -356,14 +356,14 @@ class FocusModeVoiceAlertSettingsTest {
 
         // Assert all 3 alerts generated and ordered properly
         assertEquals(3, emittedAlerts.size)
-        assertEquals(FocusVoiceAlert.STATION_FULL, emittedAlerts[0])
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, emittedAlerts[1])
-        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER, emittedAlerts[2])
+        assertEquals(FocusVoiceAlert.STATION_FULL.type, emittedAlerts[0].type)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, emittedAlerts[1].type)
+        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER.type, emittedAlerts[2].type)
 
         assertEquals(3, collectedFlow.size)
-        assertEquals(FocusVoiceAlert.STATION_FULL, collectedFlow[0])
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, collectedFlow[1])
-        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER, collectedFlow[2])
+        assertEquals(FocusVoiceAlert.STATION_FULL.type, collectedFlow[0].type)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, collectedFlow[1].type)
+        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER.type, collectedFlow[2].type)
 
         // Verify muting engine suppresses further alerts
         engine.setMuted(true)

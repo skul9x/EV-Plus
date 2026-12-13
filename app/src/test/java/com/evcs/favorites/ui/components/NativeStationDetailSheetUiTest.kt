@@ -104,22 +104,22 @@ class NativeStationDetailSheetUiTest {
         // Tier 1: 120kW (Available > 0 -> Green dot)
         val port120 = StationPortStatus(kw = 120, availablePorts = 2, totalPorts = 4, busyCount = 2)
         val badge120 = NativeStationDetailSheetHelper.resolvePortBadge(port120, "Normal")
-        assertEquals("120kW: Trống 2/4 cổng", badge120.label)
+        assertEquals("120kW  2/4", badge120.label)
         assertEquals(StatusAvailable, badge120.dotColor)
 
-        // Tier 2: 60kW (Available == 0 -> Amber dot "Hết chỗ")
+        // Tier 2: 60kW (Available == 0 -> Offline/Red dot "0/2")
         val port60 = StationPortStatus(kw = 60, availablePorts = 0, totalPorts = 2, busyCount = 2)
         val badge60 = NativeStationDetailSheetHelper.resolvePortBadge(port60, "Normal")
-        assertEquals("60kW: Hết chỗ (0/2)", badge60.label)
-        assertEquals(StatusMaintaining, badge60.dotColor)
+        assertEquals("60kW  0/2", badge60.label)
+        assertEquals(StatusOffline, badge60.dotColor)
 
         // Tier 3: Maintaining Station -> Gray/Red dot "Bảo trì"
         val badgeMaintaining = NativeStationDetailSheetHelper.resolvePortBadge(port120, "Maintaining")
-        assertEquals("120kW: Bảo trì", badgeMaintaining.label)
+        assertEquals("120kW  Bảo trì", badgeMaintaining.label)
         assertEquals(StatusOffline, badgeMaintaining.dotColor)
 
         val badgeOutOfService = NativeStationDetailSheetHelper.resolvePortBadge(port120, "OutOfService")
-        assertEquals("120kW: Bảo trì", badgeOutOfService.label)
+        assertEquals("120kW  Bảo trì", badgeOutOfService.label)
         assertEquals(StatusOffline, badgeOutOfService.dotColor)
     }
 

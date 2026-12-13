@@ -475,7 +475,7 @@ class HereEvApiClientAndOAuthTest {
         assertEquals(3, st1.totalAvailablePlugs) // 1 (from 250kW) + 2 (from 60kW)
         assertEquals(6, st1.totalPlugs) // 2 (250kW) + 4 (60kW)
         assertEquals("Normal", st1.depotStatus)
-        assertTrue(st1.summary.contains("Trống 3/6 cổng sạc DC"))
+        assertEquals("24/7", st1.summary)
 
         // 2. Verify Station 2 (Sala Sarimi - Fully Occupied 150kW)
         val st2 = stations[1]

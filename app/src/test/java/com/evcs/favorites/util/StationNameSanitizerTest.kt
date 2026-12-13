@@ -281,8 +281,8 @@ class StationNameSanitizerTest {
             standardTitleBlock.contains(".basicMarquee(")
         )
         assertTrue(
-            "Standard card basicMarquee must have infinite iterations",
-            standardTitleBlock.contains("iterations = Int.MAX_VALUE")
+            "Standard card basicMarquee must have explicit positive iterations",
+            standardTitleBlock.contains("iterations = 2")
         )
         assertTrue(
             "Standard card basicMarquee must have delayMillis = 2000",
@@ -325,8 +325,8 @@ class StationNameSanitizerTest {
             compactTitleBlock.contains(".basicMarquee(")
         )
         assertTrue(
-            "Compact card basicMarquee must have infinite iterations",
-            compactTitleBlock.contains("iterations = Int.MAX_VALUE")
+            "Compact card basicMarquee must have iterations = 2",
+            compactTitleBlock.contains("iterations = 2")
         )
         assertTrue(
             "Compact card basicMarquee must have delayMillis = 2000",

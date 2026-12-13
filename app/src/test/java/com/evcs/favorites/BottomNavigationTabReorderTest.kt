@@ -2,9 +2,9 @@ package com.evcs.favorites
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.filled.Settings
 import com.evcs.favorites.navigation.AppTab
+import com.evcs.favorites.ui.theme.AppIcons
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,21 +29,28 @@ class BottomNavigationTabReorderTest {
     @Test
     fun testTabOrderingAndEnumContract() {
         val entries = AppTab.entries
-        assertEquals("AppTab must have exactly 2 entries", 2, entries.size)
+        assertEquals("AppTab must have exactly 3 entries", 3, entries.size)
 
         // Slot 0 (Leftmost): NEARBY
         val leftTab = entries[0]
         assertEquals(AppTab.NEARBY, leftTab)
         assertEquals("Quanh đây", leftTab.label)
         assertEquals(Icons.Filled.LocationOn, leftTab.selectedIcon)
-        assertEquals(Icons.Outlined.LocationOn, leftTab.unselectedIcon)
+        assertEquals(AppIcons.LocationOn, leftTab.unselectedIcon)
 
-        // Slot 1 (Rightmost): FAVORITES
-        val rightTab = entries[1]
-        assertEquals(AppTab.FAVORITES, rightTab)
-        assertEquals("Yêu thích", rightTab.label)
-        assertEquals(Icons.Filled.Favorite, rightTab.selectedIcon)
-        assertEquals(Icons.Outlined.FavoriteBorder, rightTab.unselectedIcon)
+        // Slot 1: FAVORITES
+        val middleTab = entries[1]
+        assertEquals(AppTab.FAVORITES, middleTab)
+        assertEquals("Yêu thích", middleTab.label)
+        assertEquals(Icons.Filled.Favorite, middleTab.selectedIcon)
+        assertEquals(AppIcons.FavoriteBorder, middleTab.unselectedIcon)
+
+        // Slot 2 (Rightmost): SETTINGS
+        val rightTab = entries[2]
+        assertEquals(AppTab.SETTINGS, rightTab)
+        assertEquals("Cài đặt", rightTab.label)
+        assertEquals(Icons.Filled.Settings, rightTab.selectedIcon)
+        assertEquals(AppIcons.Settings, rightTab.unselectedIcon)
     }
 
     @Test

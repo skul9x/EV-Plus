@@ -65,6 +65,10 @@ class FirestoreFavoritesRepository(
 
     companion object {
         const val KEY_OFFLINE_FAVORITES = "evcs_offline_favorites_snapshot"
+        const val KEY_FAVORITES_OWNER_UID = "evcs_offline_favorites_owner_uid"
+        const val KEY_DELETED_FAVORITE_TOMBSTONES = "evcs_deleted_favorite_tombstones"
+        const val KEY_PENDING_CLOUD_SYNC = "evcs_favorites_pending_cloud_sync"
+        private const val TOMBSTONE_RETENTION_SECONDS = 30L * 24L * 60L * 60L
     }
 
     private val _favoritesState = MutableStateFlow<List<Station>>(emptyList())
@@ -132,12 +136,70 @@ class FirestoreFavoritesRepository(
     }
 
     /**
-     * Clears local offline cache.
+     * Clears local offline cache, ownership metadata, and deletion tombstones.
      */
     fun clearOfflineCache() {
         localStorage?.remove(KEY_OFFLINE_FAVORITES)
+        localStorage?.remove(KEY_FAVORITES_OWNER_UID)
+        localStorage?.remove(KEY_DELETED_FAVORITE_TOMBSTONES)
+        localStorage?.remove(KEY_PENDING_CLOUD_SYNC)
         _favoritesState.value = emptyList()
         _favoriteIdsState.value = emptySet()
+    }
+
+    /**
+     * Thread-safe sign-out cleanup isolating user state before another account signs in.
+     */
+    suspend fun clearForSignOut() = withContext(ioDispatcher) {
+        stateMutex.withLock {
+            clearOfflineCache()
+        }
+    }
+
+    fun hasPendingCloudSync(): Boolean = localStorage?.getString(KEY_PENDING_CLOUD_SYNC) == "true"
+
+    private fun setPendingCloudSync(pending: Boolean) {
+        if (pending) {
+            localStorage?.putString(KEY_PENDING_CLOUD_SYNC, "true")
+        } else {
+            localStorage?.remove(KEY_PENDING_CLOUD_SYNC)
+        }
+    }
+
+    fun loadDeletedTombstones(): MutableMap<String, Long> {
+        val rawJson = localStorage?.getString(KEY_DELETED_FAVORITE_TOMBSTONES) ?: return mutableMapOf()
+        return try {
+            EvcsApiClient.json.decodeFromString<Map<String, Long>>(rawJson)
+                .mapValues { (_, ts) -> normalizeTimestampSeconds(ts) }
+                .filterValues { it > 0L }
+                .toMutableMap()
+        } catch (e: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    private fun saveDeletedTombstones(tombstones: Map<String, Long>) {
+        try {
+            if (tombstones.isEmpty()) {
+                localStorage?.remove(KEY_DELETED_FAVORITE_TOMBSTONES)
+            } else {
+                val json = EvcsApiClient.json.encodeToString(tombstones)
+                localStorage?.putString(KEY_DELETED_FAVORITE_TOMBSTONES, json)
+            }
+        } catch (e: Exception) {
+            // Safe degrade
+        }
+    }
+
+    private fun findTombstoneTimestamp(tombstones: Map<String, Long>, stationId: String): Long? {
+        return tombstones[stationId]
+            ?: tombstones.entries.firstOrNull { it.key.equals(stationId, ignoreCase = true) }?.value
+    }
+
+    private fun removeTombstoneIgnoreCase(tombstones: MutableMap<String, Long>, stationId: String): Boolean {
+        val keysToRemove = tombstones.keys.filter { it.equals(stationId, ignoreCase = true) }
+        keysToRemove.forEach { tombstones.remove(it) }
+        return keysToRemove.isNotEmpty()
     }
 
     /**
@@ -154,6 +216,13 @@ class FirestoreFavoritesRepository(
         stateMutex.withLock {
             _isSyncing.value = true
             try {
+                // Enforce multi-user isolation: wipe previous user's local cache & tombstones on account switch.
+                // Guest favorites (cachedOwner == null) remain eligible for merge into the newly signed-in account.
+                val cachedOwner = localStorage?.getString(KEY_FAVORITES_OWNER_UID)
+                if (!cachedOwner.isNullOrBlank() && cachedOwner != userId) {
+                    clearOfflineCache()
+                }
+
                 val localFavorites = _favoritesState.value.ifEmpty { getCachedFavorites() }
                 val localMap = localFavorites.associateBy { it.id }
 
@@ -164,36 +233,105 @@ class FirestoreFavoritesRepository(
                 }
 
                 val cloudDoc = cloudDocResult.getOrNull()
-                val cloudFavorites = parseFirestoreFavoritesDocument(cloudDoc, localMap)
+                val rawCloudFavorites = parseFirestoreFavoritesDocument(cloudDoc, localMap)
+                val cloudTombstones = parseDeletedTombstones(cloudDoc)
+                val localTombstones = loadDeletedTombstones()
 
                 val now = System.currentTimeMillis() / 1000L
                 val normalizedLocalFavorites = localFavorites.map { normalizeStationForPersistence(it, now) }
-                val normalizedLocalMap = normalizedLocalFavorites.associateBy { it.id }
+
+                val mergedTombstones = mutableMapOf<String, Long>()
+                for ((id, ts) in cloudTombstones) {
+                    if (now - ts <= TOMBSTONE_RETENTION_SECONDS) {
+                        mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                    }
+                }
+                for ((id, ts) in localTombstones) {
+                    if (now - ts <= TOMBSTONE_RETENTION_SECONDS) {
+                        mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                    }
+                }
+
+                // If a station was re-added locally after the tombstone timestamp, clear the tombstone
+                for (localStation in normalizedLocalFavorites) {
+                    val tombTs = findTombstoneTimestamp(mergedTombstones, localStation.id)
+                    if (tombTs != null && localStation.addedAt > tombTs) {
+                        removeTombstoneIgnoreCase(mergedTombstones, localStation.id)
+                    }
+                }
+
+                val filteredLocalFavorites = normalizedLocalFavorites.filter { station ->
+                    val tombTs = findTombstoneTimestamp(mergedTombstones, station.id)
+                    tombTs == null || station.addedAt > tombTs
+                }
+                val filteredLocalMap = filteredLocalFavorites.associateBy { it.id }
+
+                val cloudFavorites = rawCloudFavorites.filter { station ->
+                    val tombTs = findTombstoneTimestamp(mergedTombstones, station.id)
+                    tombTs == null || station.addedAt > tombTs
+                }
+
+                saveDeletedTombstones(mergedTombstones)
 
                 when {
                     // Branch 1: L = ∅ and C = ∅
-                    normalizedLocalFavorites.isEmpty() && cloudFavorites.isEmpty() -> {
+                    filteredLocalFavorites.isEmpty() && cloudFavorites.isEmpty() -> {
+                        if (rawCloudFavorites.isNotEmpty() || localFavorites.isNotEmpty()) {
+                            saveCachedFavorites(emptyList())
+                            _favoritesState.value = emptyList()
+                            _favoriteIdsState.value = emptySet()
+                        }
+                        if (rawCloudFavorites.isNotEmpty()) {
+                            val writeResult = remoteDataSource.saveAllFavorites(userId, emptyMap(), now, mergedTombstones)
+                            if (writeResult.isFailure) {
+                                setPendingCloudSync(true)
+                                _isSyncing.value = false
+                                return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                            }
+                        }
+                        localStorage?.putString(KEY_FAVORITES_OWNER_UID, userId)
+                        setPendingCloudSync(false)
                         _isSyncing.value = false
                         Result.success(FavoritesSyncResult(branch = 1, stations = emptyList()))
                     }
 
                     // Branch 2: L ≠ ∅ and C = ∅ -> Auto-Upload L -> C
-                    normalizedLocalFavorites.isNotEmpty() && cloudFavorites.isEmpty() -> {
-                        val uploadMap = normalizedLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
-                        remoteDataSource.saveAllFavorites(userId, uploadMap, now)
+                    filteredLocalFavorites.isNotEmpty() && cloudFavorites.isEmpty() -> {
+                        val uploadMap = filteredLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
+                        val writeResult = remoteDataSource.saveAllFavorites(userId, uploadMap, now, mergedTombstones)
+                        if (writeResult.isFailure) {
+                            setPendingCloudSync(true)
+                            _isSyncing.value = false
+                            return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                        }
+                        saveCachedFavorites(filteredLocalFavorites)
+                        _favoritesState.value = filteredLocalFavorites
+                        _favoriteIdsState.value = filteredLocalFavorites.map { it.id }.toSet()
+                        localStorage?.putString(KEY_FAVORITES_OWNER_UID, userId)
+                        setPendingCloudSync(false)
                         _isSyncing.value = false
-                        Result.success(FavoritesSyncResult(branch = 2, stations = normalizedLocalFavorites))
+                        Result.success(FavoritesSyncResult(branch = 2, stations = filteredLocalFavorites))
                     }
 
                     // Branch 3: L = ∅ and C ≠ ∅ -> Auto-Download C -> L
-                    normalizedLocalFavorites.isEmpty() && cloudFavorites.isNotEmpty() -> {
+                    filteredLocalFavorites.isEmpty() && cloudFavorites.isNotEmpty() -> {
                         saveCachedFavorites(cloudFavorites)
                         _favoritesState.value = cloudFavorites
                         _favoriteIdsState.value = cloudFavorites.map { it.id }.toSet()
-                        if (hasLegacyFavoritesFields(cloudDoc)) {
+                        val needsCloudUpdate = hasLegacyFavoritesFields(cloudDoc) ||
+                            rawCloudFavorites.size != cloudFavorites.size ||
+                            mergedTombstones != cloudTombstones
+                        if (needsCloudUpdate) {
                             val migratedCloudMap = cloudFavorites.associate { it.id to it.toFirestoreMap(now) }
-                            remoteDataSource.saveAllFavorites(userId, migratedCloudMap, now)
+                            val writeResult = remoteDataSource.saveAllFavorites(userId, migratedCloudMap, now, mergedTombstones)
+                            if (writeResult.isFailure) {
+                                setPendingCloudSync(true)
+                                _isSyncing.value = false
+                                return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                            }
                         }
+                        localStorage?.putString(KEY_FAVORITES_OWNER_UID, userId)
+                        setPendingCloudSync(false)
                         _isSyncing.value = false
                         Result.success(FavoritesSyncResult(branch = 3, stations = cloudFavorites))
                     }
@@ -202,11 +340,11 @@ class FirestoreFavoritesRepository(
                     else -> {
                         val resultStations = when (strategy) {
                             ConflictResolutionStrategy.MERGE -> {
-                                val allIds = (normalizedLocalFavorites.map { it.id } + cloudFavorites.map { it.id }).distinct()
+                                val allIds = (filteredLocalFavorites.map { it.id } + cloudFavorites.map { it.id }).distinct()
                                 val cloudMap = cloudFavorites.associateBy { it.id }
 
                                 val mergedList = allIds.map { id ->
-                                    val l = normalizedLocalMap[id]
+                                    val l = filteredLocalMap[id]
                                     val c = cloudMap[id]
                                     when {
                                         l != null && c != null -> mergeStationFields(
@@ -225,16 +363,22 @@ class FirestoreFavoritesRepository(
                                 _favoritesState.value = mergedList
                                 _favoriteIdsState.value = mergedList.map { it.id }.toSet()
 
-                                // Write merged union to Cloud Firestore if cloud has legacy fields or differs from merged metadata
+                                // Write merged union to Cloud Firestore if cloud has legacy fields, tombstoned entries, or differs
                                 val requiresCloudWriteBack = hasLegacyFavoritesFields(cloudDoc) ||
-                                    mergedList.size != cloudFavorites.size ||
+                                    mergedList.size != rawCloudFavorites.size ||
+                                    mergedTombstones != cloudTombstones ||
                                     mergedList.any { st ->
                                         val c = cloudMap[st.id]
                                         c == null || !hasEquivalentPersistedFields(st, c)
                                     }
                                 if (requiresCloudWriteBack) {
                                     val mergedCloudMap = mergedList.associate { it.id to it.toFirestoreMap(now) }
-                                    remoteDataSource.saveAllFavorites(userId, mergedCloudMap, now)
+                                    val writeResult = remoteDataSource.saveAllFavorites(userId, mergedCloudMap, now, mergedTombstones)
+                                    if (writeResult.isFailure) {
+                                        setPendingCloudSync(true)
+                                        _isSyncing.value = false
+                                        return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                                    }
                                 }
 
                                 mergedList
@@ -245,17 +389,36 @@ class FirestoreFavoritesRepository(
                                 saveCachedFavorites(cloudFavorites)
                                 _favoritesState.value = cloudFavorites
                                 _favoriteIdsState.value = cloudFavorites.map { it.id }.toSet()
+                                if (rawCloudFavorites.size != cloudFavorites.size || mergedTombstones != cloudTombstones) {
+                                    val cloudMap = cloudFavorites.associate { it.id to it.toFirestoreMap(now) }
+                                    val writeResult = remoteDataSource.saveAllFavorites(userId, cloudMap, now, mergedTombstones)
+                                    if (writeResult.isFailure) {
+                                        setPendingCloudSync(true)
+                                        _isSyncing.value = false
+                                        return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                                    }
+                                }
                                 cloudFavorites
                             }
 
                             ConflictResolutionStrategy.PREFER_LOCAL -> {
                                 // Overwrite cloud document with local data
-                                val localCloudMap = normalizedLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
-                                remoteDataSource.saveAllFavorites(userId, localCloudMap, now)
-                                normalizedLocalFavorites
+                                val localCloudMap = filteredLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
+                                val writeResult = remoteDataSource.saveAllFavorites(userId, localCloudMap, now, mergedTombstones)
+                                if (writeResult.isFailure) {
+                                    setPendingCloudSync(true)
+                                    _isSyncing.value = false
+                                    return@withLock Result.failure(writeResult.exceptionOrNull()!!)
+                                }
+                                saveCachedFavorites(filteredLocalFavorites)
+                                _favoritesState.value = filteredLocalFavorites
+                                _favoriteIdsState.value = filteredLocalFavorites.map { it.id }.toSet()
+                                filteredLocalFavorites
                             }
                         }
 
+                        localStorage?.putString(KEY_FAVORITES_OWNER_UID, userId)
+                        setPendingCloudSync(false)
                         _isSyncing.value = false
                         Result.success(
                             FavoritesSyncResult(
@@ -287,12 +450,18 @@ class FirestoreFavoritesRepository(
             val normalizedInput = normalizeStationForPersistence(station, now)
             val updatedStation = normalizedInput.copy(addedAt = if (normalizedInput.addedAt > 0L) normalizedInput.addedAt else now)
 
-            val current = _favoritesState.value.toMutableList()
+            val current = _favoritesState.value.ifEmpty { getCachedFavorites() }.toMutableList()
             val index = current.indexOfFirst { it.id.equals(station.id, ignoreCase = true) }
             if (index >= 0) {
                 current[index] = updatedStation
             } else {
                 current.add(updatedStation)
+            }
+
+            // Clear any prior deletion tombstone for this station
+            val tombstones = loadDeletedTombstones()
+            if (removeTombstoneIgnoreCase(tombstones, station.id)) {
+                saveDeletedTombstones(tombstones)
             }
 
             // 1. Optimistic local-first update (0ms UI feedback)
@@ -303,15 +472,20 @@ class FirestoreFavoritesRepository(
             // 2. Cloud update if authenticated
             val targetUserId = userId ?: currentUserId
             if (targetUserId != null) {
+                localStorage?.putString(KEY_FAVORITES_OWNER_UID, targetUserId)
                 try {
-                    remoteDataSource.updateFavorite(
+                    val remoteResult = remoteDataSource.updateFavorite(
                         userId = targetUserId,
                         stationId = station.id,
                         stationData = updatedStation.toFirestoreMap(now),
                         updatedAt = now
                     )
+                    if (remoteResult.isFailure) {
+                        setPendingCloudSync(true)
+                    }
                 } catch (e: Exception) {
-                    // In local-first architecture, retain local state offline
+                    if (e is CancellationException) throw e
+                    setPendingCloudSync(true)
                 }
             }
 
@@ -328,8 +502,14 @@ class FirestoreFavoritesRepository(
         userId: String? = currentUserId
     ): Result<Unit> = withContext(ioDispatcher) {
         stateMutex.withLock {
-            val current = _favoritesState.value.toMutableList()
+            val current = _favoritesState.value.ifEmpty { getCachedFavorites() }.toMutableList()
             current.removeAll { it.id.equals(stationId, ignoreCase = true) }
+
+            val now = System.currentTimeMillis() / 1000L
+            val tombstones = loadDeletedTombstones()
+            removeTombstoneIgnoreCase(tombstones, stationId)
+            tombstones[stationId] = now
+            saveDeletedTombstones(tombstones)
 
             // 1. Optimistic local-first update (0ms UI feedback)
             _favoritesState.value = current
@@ -338,16 +518,20 @@ class FirestoreFavoritesRepository(
 
             // 2. Cloud update if authenticated
             val targetUserId = userId ?: currentUserId
-            val now = System.currentTimeMillis() / 1000L
             if (targetUserId != null) {
+                localStorage?.putString(KEY_FAVORITES_OWNER_UID, targetUserId)
                 try {
-                    remoteDataSource.deleteFavorite(
+                    val remoteResult = remoteDataSource.deleteFavorite(
                         userId = targetUserId,
                         stationId = stationId,
                         updatedAt = now
                     )
+                    if (remoteResult.isFailure) {
+                        setPendingCloudSync(true)
+                    }
                 } catch (e: Exception) {
-                    // In local-first architecture, retain local state offline
+                    if (e is CancellationException) throw e
+                    setPendingCloudSync(true)
                 }
             }
 
@@ -382,19 +566,17 @@ class FirestoreFavoritesRepository(
 
                 val targetUserId = userId ?: currentUserId
                 if (targetUserId != null) {
-                    try {
-                        for (st in current) {
-                            if (stations.any { it.id.equals(st.id, ignoreCase = true) }) {
-                                remoteDataSource.updateFavorite(
-                                    userId = targetUserId,
-                                    stationId = st.id,
-                                    stationData = st.toFirestoreMap(now),
-                                    updatedAt = now
-                                )
-                            }
-                        }
+                    val fullMap = current.associate { it.id to it.toFirestoreMap(now) }
+                    val tombstones = loadDeletedTombstones()
+                    val writeResult = try {
+                        remoteDataSource.saveAllFavorites(targetUserId, fullMap, now, tombstones)
                     } catch (e: Exception) {
-                        // In local-first architecture, retain local state offline
+                        if (e is CancellationException) throw e
+                        Result.failure(e)
+                    }
+                    if (writeResult.isFailure) {
+                        setPendingCloudSync(true)
+                        return@withLock Result.failure(writeResult.exceptionOrNull()!!)
                     }
                 }
             }
@@ -509,8 +691,8 @@ class FirestoreFavoritesRepository(
             images = resolvedImages,
             image = resolvedImage,
             addedAt = earliestAddedAt,
-            isPublic = pNorm.isPublic && sNorm.isPublic,
-            isFreeParking = pNorm.isFreeParking && sNorm.isFreeParking,
+            isPublic = pNorm.isPublic,
+            isFreeParking = pNorm.isFreeParking,
             workingTimeDescription = resolvedWorkingTime,
             distanceKm = pNorm.distanceKm ?: sNorm.distanceKm,
             drivingMetrics = pNorm.drivingMetrics ?: sNorm.drivingMetrics,

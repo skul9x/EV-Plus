@@ -335,10 +335,22 @@ class Phase03P1RoutingCoordinatorCacheTest {
             }
         }
 
+        val telemetryRepo = com.evcs.favorites.data.repository.EvcsTelemetryRepository(
+            dataSource = com.evcs.favorites.data.telemetry.EvcsTelemetryDataSource(
+                sessionManager = sessionMgr,
+                client = OkHttpClient(),
+                baseUrl = "http://127.0.0.1:1",
+                socketBaseUrl = "http://127.0.0.1:1",
+                ioDispatcher = testDispatcher
+            ),
+            ioDispatcher = testDispatcher
+        )
+
         val viewModel = FavoritesViewModel(
             repository = repo,
             authEngine = authEngine,
             routingCoordinator = trackingCoordinator,
+            telemetryRepository = telemetryRepo,
             dispatcher = testDispatcher,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher
@@ -414,6 +426,14 @@ class Phase03P1RoutingCoordinatorCacheTest {
         }
 
         override suspend fun getFavorites(
+            userLat: Double?,
+            userLon: Double?,
+            autoResolveUnknownCoordinates: Boolean
+        ): Result<List<Station>> {
+            return Result.success(stationsToReturn)
+        }
+
+        override suspend fun refreshFavorites(
             userLat: Double?,
             userLon: Double?,
             autoResolveUnknownCoordinates: Boolean

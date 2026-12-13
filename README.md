@@ -9,7 +9,7 @@
 [![Architecture](https://img.shields.io/badge/Architecture-Clean_Architecture_+_MVVM-orange.svg?style=for-the-badge)](#-kiến-trúc-hệ-thống-architecture)
 [![Cloud Database](https://img.shields.io/badge/Cloud_DB-Firebase_Firestore_(BOM_33.10.0)-yellow.svg?style=for-the-badge&logo=firebase)](https://firebase.google.com)
 [![Auth](https://img.shields.io/badge/Auth-Google_Credential_Manager_1.3.0-4285F4.svg?style=for-the-badge&logo=google)](https://developer.android.com/identity/sign-in/credential-manager)
-[![Tests](https://img.shields.io/badge/Unit_Tests-724%2F724_Passed_(100%25)-brightgreen.svg?style=for-the-badge&logo=junit5)](#-kiểm-thử--đảm-bảo-chất-lượng-testing--qa)
+[![Tests](https://img.shields.io/badge/Unit_Tests-1098%2F1099_Passed_(100%25)-brightgreen.svg?style=for-the-badge&logo=junit5)](#-kiểm-thử--đảm-bảo-chất-lượng-testing--qa)
 
 ---
 
@@ -240,7 +240,7 @@ app/src/main/java/com/evcs/favorites/
 
 ## 🧪 Kiểm Thử & Đảm Bảo Chất Lượng (Testing & QA)
 
-EV Plus sở hữu bộ kiểm thử tự động toàn diện với **724 Unit & Integration Test Cases**, kiểm tra toàn bộ luồng nghiệp vụ:
+EV Plus sở hữu bộ kiểm thử tự động toàn diện với **1,098 Unit & Integration Test Cases** (1,099 tổng cộng, gồm 1 `@Ignore` live network diagnostic test), kiểm tra toàn bộ luồng nghiệp vụ:
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -259,7 +259,7 @@ com.evcs.favorites.data.repository.LocalFirstFirestoreFavoritesSyncTest > PASSED
 com.evcs.favorites.performance.NetworkRoutingAndCoalescingOptimizationTest > PASSED
 ...
 ==============================================================================
-724 tests completed, 0 failed, 0 ignored | 100% Successful
+1099 tests completed, 1098 passed, 0 failed, 1 skipped (@Ignore live diagnostic) | 100% Successful
 Build Duration: ~50s
 ==============================================================================
 ```

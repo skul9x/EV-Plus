@@ -1,5 +1,6 @@
 package com.evcs.favorites.data.network.here
 
+import com.evcs.favorites.BuildConfig
 import com.evcs.favorites.data.logging.AppDebugLogger
 import com.evcs.favorites.data.logging.DebugLogLevel
 import com.evcs.favorites.data.logging.DebugLogTag
@@ -10,6 +11,7 @@ import com.evcs.favorites.data.network.here.model.HereEvStationsResponse
 import com.evcs.favorites.data.network.here.model.HereModelMapper
 import com.evcs.favorites.domain.location.DistanceCalculator
 import com.evcs.favorites.focus.EvcsStationNameResolver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -35,12 +37,11 @@ open class HereEvApiClient(
     private val oauthManager: HereOAuthManager? = null,
     private val client: OkHttpClient = defaultClient(),
     private val baseUrl: String = DEFAULT_BASE_URL,
-    private val defaultApiKey: String? = VINFAST_EXTRACTED_API_KEY,
+    private val defaultApiKey: String? = BuildConfig.HERE_EXTRACTED_API_KEY.takeIf { it.isNotBlank() },
     private val stationNameResolver: EvcsStationNameResolver? = null
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://ev-v2.cc.api.here.com/ev"
-        const val VINFAST_EXTRACTED_API_KEY = "q26XVMcERlPYt5JghvY04zwUxpS0Pef0xwnB_c7DE-I"
 
         val json = Json {
             ignoreUnknownKeys = true
@@ -120,6 +121,7 @@ open class HereEvApiClient(
                 Result.success(parsed)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             AppDebugLogger.log(
                 tag = DebugLogTag.FOCUS_MODE,
                 level = DebugLogLevel.ERROR,

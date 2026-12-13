@@ -152,7 +152,7 @@ open class EvcsRepository(
                         PowerPort(
                             typeWatts = watts,
                             label = part,
-                            availablePlugs = count,
+                            availablePlugs = 0,
                             totalPlugs = count,
                             displayString = part
                         )
@@ -319,6 +319,7 @@ open class EvcsRepository(
         cacheStorage?.remove(KEY_OFFLINE_FAVORITES)
         _favoritesState.value = emptyList()
         _favoriteIdsState.value = emptySet()
+        firestoreFavoritesRepository?.clearOfflineCache()
     }
 
     /**
@@ -1071,7 +1072,7 @@ open class EvcsRepository(
     ) = withContext(ioDispatcher) {
         if (stationId.isBlank() || images.isEmpty()) return@withContext
 
-        val current = _favoritesState.value.ifEmpty { getCachedFavorites() }
+        val current = favoritesState.value.ifEmpty { getCachedFavorites() }
         val index = current.indexOfFirst { it.id.equals(stationId, ignoreCase = true) }
         if (index < 0) return@withContext
 
@@ -1082,12 +1083,14 @@ open class EvcsRepository(
             images = images,
             image = existing.image ?: images.firstOrNull()
         )
-        val updatedList = current.toMutableList().apply {
-            this[index] = updatedStation
-        }
 
         if (firestoreFavoritesRepository != null) {
             firestoreFavoritesRepository.updateEnrichedStations(listOf(updatedStation))
+            return@withContext
+        }
+
+        val updatedList = current.toMutableList().apply {
+            this[index] = updatedStation
         }
         _favoritesState.value = updatedList
         _favoriteIdsState.value = updatedList.map { it.id }.toSet()

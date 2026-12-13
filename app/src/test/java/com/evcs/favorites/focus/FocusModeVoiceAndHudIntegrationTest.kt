@@ -214,7 +214,7 @@ class FocusModeVoiceAndHudIntegrationTest {
             timestamp = testTime
         )
         assertNotNull("Alert must be triggered when target is full and alt is available", alert)
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, alert)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, alert?.type)
         assertEquals(
             "Trạm bạn muốn tới hiện tại đã hết cổng. Gợi ý đổi sang VinFast Cantavil, cách 2.4 cây số, đi mất 4 phút, còn 3 cổng 150kW",
             alert!!.text
@@ -410,7 +410,7 @@ class FocusModeVoiceAndHudIntegrationTest {
 
         // 2. Verify voice alert was emitted with exact approved wording
         assertNotNull("Voice alert must be emitted during reroute flow", emittedVoiceAlert)
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, emittedVoiceAlert)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, emittedVoiceAlert?.type)
         assertEquals(
             "Trạm bạn muốn tới hiện tại đã hết cổng. Gợi ý đổi sang Điện Biên Phủ, cách 2.4 cây số, đi mất 4 phút, còn 2 cổng 150kW",
             emittedVoiceAlert!!.text

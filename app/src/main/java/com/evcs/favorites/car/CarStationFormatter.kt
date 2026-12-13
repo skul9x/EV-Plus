@@ -120,7 +120,12 @@ object CarStationFormatter {
             val startIndex = subtitle.lastIndexOf(distanceText)
             if (startIndex >= 0) {
                 val spannable = android.text.SpannableString(subtitle)
-                val distance = androidx.car.app.model.Distance.create(km, androidx.car.app.model.Distance.UNIT_KILOMETERS)
+                val distance = if (km < 1.0) {
+                    val meters = (km * 1000.0).roundToInt().toDouble().coerceAtLeast(1.0)
+                    androidx.car.app.model.Distance.create(meters, androidx.car.app.model.Distance.UNIT_METERS)
+                } else {
+                    androidx.car.app.model.Distance.create(km, androidx.car.app.model.Distance.UNIT_KILOMETERS_P1)
+                }
                 spannable.setSpan(
                     androidx.car.app.model.DistanceSpan.create(distance),
                     startIndex,

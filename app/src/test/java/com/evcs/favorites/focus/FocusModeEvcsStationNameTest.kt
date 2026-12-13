@@ -118,14 +118,14 @@ class FocusModeEvcsStationNameTest {
             defaultDispatcher = testDispatcher
         )
 
-        // Verify initial state has authentic name
-        assertEquals("VinFast Landmark 81", engine.state.value.targetStation.name)
+        // Verify initial state has authentic name (sanitized)
+        assertEquals("Landmark 81", engine.state.value.targetStation.name)
 
         // Execute telemetry poll cycle
         val polledState = engine.pollOnce()
 
         // Authentic name must be preserved, NOT overwritten with Here API's "Trạm sạc VinFast"
-        assertEquals("VinFast Landmark 81", polledState.targetStation.name)
+        assertEquals("Landmark 81", polledState.targetStation.name)
         // Telemetry values are updated correctly
         assertEquals(1, polledState.availableDcSlots)
         assertEquals(4, polledState.totalDcSlots)
@@ -136,7 +136,7 @@ class FocusModeEvcsStationNameTest {
         // Test station based on user input:
         // https://evcs.vn/tram-sac-vinfast-tttm-dabaco-mart-que-vo-c.bni0012.html
         val dabacoLocationId = "c.bni0012"
-        val expectedAuthenticName = "VinFast TTTM Dabaco Mart Quế Võ"
+        val expectedAuthenticName = "TTTM Dabaco Mart Quế Võ"
 
         var networkCalls = 0
         val resolver = EvcsStationNameResolver(
@@ -209,7 +209,7 @@ class FocusModeEvcsStationNameTest {
 
         val resolved = resolver.resolveStation(hereCandidate)
 
-        assertEquals("VinFast Imperia Smart City", resolved.name)
+        assertEquals("Imperia Smart City", resolved.name)
     }
 
     @Test
@@ -264,12 +264,12 @@ class FocusModeEvcsStationNameTest {
         assertNotNull("Alternative station recommendation should not be null", recommendation)
 
         // Recommendation station name must be enriched with evcs.vn name, NOT generic "Trạm sạc VinFast"
-        assertEquals("VinFast TTTM Dabaco Mart Quế Võ", recommendation!!.station.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", recommendation!!.station.name)
 
         // displayRerouteLabel must show authentic evcs.vn name
         assertTrue(
-            "Expected display label to contain 'VinFast TTTM Dabaco Mart Quế Võ', but got: ${recommendation.displayRerouteLabel}",
-            recommendation.displayRerouteLabel.contains("VinFast TTTM Dabaco Mart Quế Võ")
+            "Expected display label to contain 'TTTM Dabaco Mart Quế Võ', but got: ${recommendation.displayRerouteLabel}",
+            recommendation.displayRerouteLabel.contains("TTTM Dabaco Mart Quế Võ")
         )
         assertFalse(
             "Display label should NOT contain generic 'Trạm sạc VinFast'",
@@ -279,7 +279,7 @@ class FocusModeEvcsStationNameTest {
 
     @Test
     fun testFloatingViewStateDisplaysAuthenticNameAcrossAllStates() {
-        val authenticName = "VinFast TTTM Dabaco Mart Quế Võ"
+        val authenticName = "TTTM Dabaco Mart Quế Võ"
         val sampleStation = createStation(
             id = "c.bni0012",
             name = authenticName,
@@ -326,7 +326,7 @@ class FocusModeEvcsStationNameTest {
         assertEquals(authenticName, fullView.stationName)
         assertEquals(FocusBadgeColor.RED, fullView.badgeColorToken)
         assertTrue(fullView.isRerouteAvailable)
-        assertTrue(fullView.rerouteButtonText!!.contains("VinFast Landmark 81"))
+        assertTrue(fullView.rerouteButtonText!!.contains("Landmark 81"))
 
         // 3. Offline State
         val offlineState = FocusModeState(
@@ -389,7 +389,7 @@ class FocusModeEvcsStationNameTest {
 
         engine.updateTargetStation(newStation)
 
-        assertEquals("VinFast TTTM Dabaco Mart Quế Võ", engine.state.value.targetStation.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", engine.state.value.targetStation.name)
         assertEquals(2, engine.state.value.availableDcSlots)
         assertEquals(4, engine.state.value.totalDcSlots)
     }

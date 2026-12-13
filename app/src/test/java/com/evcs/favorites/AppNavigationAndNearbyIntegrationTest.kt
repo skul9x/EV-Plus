@@ -4,8 +4,8 @@ import android.location.Location
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.filled.Settings
+import com.evcs.favorites.ui.theme.AppIcons
 import com.evcs.favorites.data.api.EvcsApiClient
 import com.evcs.favorites.data.auth.AuthEngine
 import com.evcs.favorites.data.auth.InMemorySessionStorage
@@ -260,19 +260,25 @@ class AppNavigationAndNearbyIntegrationTest {
     fun testNavigationTabEnumDefinitionsAndDefaults() {
         // Verify all navigation tabs exist
         val tabs = AppTab.entries
-        assertEquals(2, tabs.size)
+        assertEquals(3, tabs.size)
         assertTrue(tabs.contains(AppTab.FAVORITES))
         assertTrue(tabs.contains(AppTab.NEARBY))
+        assertTrue(tabs.contains(AppTab.SETTINGS))
 
         // Verify AppTab.FAVORITES specifications
         assertEquals("Yêu thích", AppTab.FAVORITES.label)
         assertEquals(Icons.Filled.Favorite, AppTab.FAVORITES.selectedIcon)
-        assertEquals(Icons.Outlined.FavoriteBorder, AppTab.FAVORITES.unselectedIcon)
+        assertEquals(AppIcons.FavoriteBorder, AppTab.FAVORITES.unselectedIcon)
 
         // Verify AppTab.NEARBY specifications
         assertEquals("Quanh đây", AppTab.NEARBY.label)
         assertEquals(Icons.Filled.LocationOn, AppTab.NEARBY.selectedIcon)
-        assertEquals(Icons.Outlined.LocationOn, AppTab.NEARBY.unselectedIcon)
+        assertEquals(AppIcons.LocationOn, AppTab.NEARBY.unselectedIcon)
+
+        // Verify AppTab.SETTINGS specifications
+        assertEquals("Cài đặt", AppTab.SETTINGS.label)
+        assertEquals(Icons.Filled.Settings, AppTab.SETTINGS.selectedIcon)
+        assertEquals(AppIcons.Settings, AppTab.SETTINGS.unselectedIcon)
 
         // Verify default start tab contract
         var activeTab = AppTab.NEARBY

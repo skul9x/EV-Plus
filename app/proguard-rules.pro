@@ -36,10 +36,6 @@
     *;
 }
 
-# AndroidX Security Crypto
--keepclassmembers class androidx.security.crypto.** { *; }
--dontwarn androidx.security.crypto.**
-
 # Google Play Services Location
 -keep class com.google.android.gms.location.** { *; }
 -keep interface com.google.android.gms.location.** { *; }

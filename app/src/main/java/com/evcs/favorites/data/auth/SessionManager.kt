@@ -1,9 +1,6 @@
 package com.evcs.favorites.data.auth
 
 import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,88 +20,27 @@ interface SessionStorage {
 }
 
 /**
- * Production storage backed by Android's EncryptedSharedPreferences.
+ * Backward-compatible delegate pointing to [KeystoreAesGcmStorage].
+ * Deprecated `androidx.security:security-crypto` (`EncryptedSharedPreferences`) has been removed;
+ * all encrypted persistence now uses Android Keystore AES/GCM + Jetpack DataStore without plaintext fallback.
  */
+@Deprecated("Use KeystoreAesGcmStorage directly", ReplaceWith("KeystoreAesGcmStorage"))
 class EncryptedSharedPrefsStorage(context: Context) : SessionStorage {
-    private val appContext: Context = context.applicationContext ?: context
-    private val lock = Any()
+    private val delegate: KeystoreAesGcmStorage = KeystoreAesGcmStorage.getInstance(context)
 
-    override suspend fun warmUp() {
-        withContext(Dispatchers.IO) {
-            synchronized(lock) {
-                prefs
-            }
-        }
-    }
-
-    private val prefs: SharedPreferences by lazy {
-        try {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val esp = EncryptedSharedPreferences.create(
-                appContext,
-                "evcs_secure_session",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            val testKey = "__esp_probe__"
-            esp.edit().putString(testKey, "1").apply()
-            if (esp.getString(testKey, null) != "1") {
-                throw IllegalStateException("EncryptedSharedPreferences probe failed")
-            }
-            esp.edit().remove(testKey).apply()
-            esp
-        } catch (e: Throwable) {
-            appContext.getSharedPreferences("evcs_session_prefs", Context.MODE_PRIVATE)
-        }
-    }
-
-    override fun getString(key: String): String? = synchronized(lock) {
-        prefs.getString(key, null)
-    }
-
-    override fun putString(key: String, value: String?) {
-        synchronized(lock) {
-            val editor = prefs.edit()
-            if (value == null) {
-                editor.remove(key)
-            } else {
-                editor.putString(key, value)
-            }
-            editor.apply()
-        }
-    }
-
-    override fun remove(key: String) {
-        synchronized(lock) {
-            prefs.edit().remove(key).apply()
-        }
-    }
-
-    override fun clear() {
-        synchronized(lock) {
-            prefs.edit().clear().apply()
-        }
-    }
+    override suspend fun warmUp() = delegate.warmUp()
+    override fun getString(key: String): String? = delegate.getString(key)
+    override fun putString(key: String, value: String?) = delegate.putString(key, value)
+    override fun remove(key: String) = delegate.remove(key)
+    override fun clear() = delegate.clear()
 
     companion object {
-        @Volatile
-        private var instance: EncryptedSharedPrefsStorage? = null
-
-        fun getInstance(context: Context): EncryptedSharedPrefsStorage {
-            return instance ?: synchronized(this) {
-                instance ?: EncryptedSharedPrefsStorage(context.applicationContext ?: context).also {
-                    instance = it
-                }
-            }
+        fun getInstance(context: Context): KeystoreAesGcmStorage {
+            return KeystoreAesGcmStorage.getInstance(context)
         }
 
         internal fun resetInstanceForTesting() {
-            synchronized(this) {
-                instance = null
-            }
+            KeystoreAesGcmStorage.resetInstanceForTesting()
         }
     }
 }
@@ -229,7 +165,7 @@ class SessionManager(
         }
 
         fun create(context: Context): SessionManager {
-            return SessionManager(EncryptedSharedPrefsStorage.getInstance(context))
+            return SessionManager(KeystoreAesGcmStorage.getInstance(context))
         }
     }
 

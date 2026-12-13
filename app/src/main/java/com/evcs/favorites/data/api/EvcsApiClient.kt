@@ -1,5 +1,6 @@
 package com.evcs.favorites.data.api
 
+import com.evcs.favorites.BuildConfig
 import com.evcs.favorites.data.auth.SessionManager
 import com.evcs.favorites.data.crypto.EvcsHmacSigner
 import com.evcs.favorites.data.model.FavoriteStationRaw
@@ -12,12 +13,19 @@ import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.util.StationUrlBuilder
 import com.evcs.favorites.data.logging.DebugLoggingInterceptor
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
+import com.evcs.favorites.data.network.EvcsHostScopedCookieJar
 import com.evcs.favorites.util.RetryAfterParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,7 +46,8 @@ open class EvcsApiClient(
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://evcs.vn"
-        const val DEFAULT_SEARCH_TOKEN = "eepe5dp9zpipl102"
+        val DEFAULT_SEARCH_TOKEN: String
+            get() = BuildConfig.EVCS_SEARCH_TOKEN
         const val USER_AGENT_BROWSER =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 EVCS/A1.57 Mobile"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -206,6 +215,11 @@ open class EvcsApiClient(
         }
     }
 
+    private val effectiveClient: OkHttpClient = client.newBuilder()
+        .cookieJar(EvcsHostScopedCookieJar(sessionManager) { baseUrl.toHttpUrlOrNull()?.host })
+        .followRedirects(false)
+        .build()
+
     val globalRateLimitedUntil: AtomicLong = AtomicLong(0L)
 
     fun isGlobalRateLimited(): Boolean {
@@ -246,12 +260,7 @@ open class EvcsApiClient(
                 .addHeader("Sec-Fetch-Mode", "cors")
                 .addHeader("Sec-Fetch-Site", "same-origin")
 
-            val cookieHeader = sessionManager.getCookieHeader()
-            if (cookieHeader.isNotBlank()) {
-                requestBuilder.addHeader("Cookie", cookieHeader)
-            }
-
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
                 if (response.code == 429) {
                     val responseBody = response.body?.string().orEmpty()
                     val retryAfter = RetryAfterParser.parseRetryAfter(response.header("Retry-After"), responseBody)
@@ -263,6 +272,12 @@ open class EvcsApiClient(
                     )
                 }
 
+                if (response.isRedirect) {
+                    return@withContext Result.failure(
+                        IOException("Session expired or redirected: HTTP ${response.code}")
+                    )
+                }
+
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to fetch favorites: HTTP ${response.code}")
@@ -270,16 +285,11 @@ open class EvcsApiClient(
                 }
 
                 val responseBody = response.body?.string().orEmpty()
-
-                // Persist any updated session cookies from Set-Cookie headers
-                for (cookie in response.headers("Set-Cookie")) {
-                    sessionManager.saveFromSetCookieHeader(cookie)
-                }
-
                 val parsed = json.decodeFromString<FavoritesResponse>(responseBody)
                 Result.success(parsed)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -315,26 +325,70 @@ open class EvcsApiClient(
                 .addHeader("Sec-Fetch-Mode", "cors")
                 .addHeader("Sec-Fetch-Site", "same-origin")
 
-            val cookieHeader = sessionManager.getCookieHeader()
-            if (cookieHeader.isNotBlank()) {
-                requestBuilder.addHeader("Cookie", cookieHeader)
-            }
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.code == 429) {
+                    val responseBody = response.body?.string().orEmpty()
+                    val retryAfter = RetryAfterParser.parseRetryAfter(response.header("Retry-After"), responseBody)
+                    val cooldownUntil = System.currentTimeMillis() + (retryAfter * 1000L)
+                    globalRateLimitedUntil.set(cooldownUntil)
+                    throw RateLimitException(
+                        retryAfterSeconds = retryAfter,
+                        message = "Save favorites rate limited: HTTP 429 (Retry-After: ${retryAfter}s)"
+                    )
+                }
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.isRedirect) {
+                    return@withContext Result.failure(
+                        IOException("Session expired or redirected: HTTP ${response.code}")
+                    )
+                }
+
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to save favorites: HTTP ${response.code}")
                     )
                 }
 
-                // Persist any updated session cookies from Set-Cookie headers
-                for (cookie in response.headers("Set-Cookie")) {
-                    sessionManager.saveFromSetCookieHeader(cookie)
+                val contentType = response.header("Content-Type").orEmpty()
+                val responseBody = response.body?.string().orEmpty()
+                if (contentType.contains("text/html", ignoreCase = true) ||
+                    responseBody.trimStart().startsWith("<")
+                ) {
+                    return@withContext Result.failure(
+                        IOException("Unexpected HTML response when saving favorites (session may have expired)")
+                    )
+                }
+
+                if (responseBody.isNotBlank()) {
+                    val parsedElement = runCatching { json.parseToJsonElement(responseBody) }
+                        .getOrElse {
+                            return@withContext Result.failure(
+                                IOException("Invalid JSON response from saveFavorites")
+                            )
+                        }
+                    if (parsedElement is JsonObject) {
+                        val okPrimitive = parsedElement["ok"] as? JsonPrimitive
+                        if (okPrimitive?.booleanOrNull == false) {
+                            return@withContext Result.failure(
+                                IOException("Save favorites rejected by server (ok=false)")
+                            )
+                        }
+                        val errorEl = parsedElement["error"]
+                        if (errorEl != null && errorEl != JsonNull) {
+                            val errText = (errorEl as? JsonPrimitive)?.content ?: errorEl.toString()
+                            if (errText.isNotBlank()) {
+                                return@withContext Result.failure(
+                                    IOException("Save favorites error: $errText")
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Result.success(true)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -387,7 +441,7 @@ open class EvcsApiClient(
                 requestBuilder.addHeader(headerName, headerValue)
             }
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
                 if (response.code == 429) {
                     val responseBody = response.body?.string().orEmpty()
                     val retryAfter = RetryAfterParser.parseRetryAfter(response.header("Retry-After"), responseBody)
@@ -408,16 +462,17 @@ open class EvcsApiClient(
                 val responseBody = response.body?.string().orEmpty()
                 val parsed = json.decodeFromString<SearchResponse>(responseBody)
 
-                if (parsed.code != 200000 && parsed.code != 0) {
+                if (parsed.error != null || (parsed.code != 200000 && parsed.code != 0) || parsed.data == null) {
                     return@withContext Result.failure(
-                        IOException("Search API returned error code ${parsed.code}: ${parsed.error}")
+                        IOException("Search API returned error (code=${parsed.code}): ${parsed.error ?: "missing data"}")
                     )
                 }
 
-                val stations = parsed.data.orEmpty()
+                val stations = parsed.data
                 Result.success(stations)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -446,12 +501,7 @@ open class EvcsApiClient(
                 .addHeader("Referer", "$baseUrl/")
                 .addHeader("Origin", baseUrl)
 
-            val cookieHeader = sessionManager.getCookieHeader()
-            if (cookieHeader.isNotBlank()) {
-                requestBuilder.addHeader("Cookie", cookieHeader)
-            }
-
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
                 if (response.code == 429) {
                     val responseBody = response.body?.string().orEmpty()
                     val retryAfter = RetryAfterParser.parseRetryAfter(response.header("Retry-After"), responseBody)
@@ -473,6 +523,7 @@ open class EvcsApiClient(
                 Result.success(html)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }

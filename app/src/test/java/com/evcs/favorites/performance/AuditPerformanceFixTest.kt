@@ -139,12 +139,14 @@ class AuditPerformanceFixTest {
     fun testTabNavigationState_enumParityAndStability() {
         // Verify tabs are properly defined and stable
         val tabs = AppTab.values()
-        assertEquals(2, tabs.size)
+        assertEquals(3, tabs.size)
         assertEquals(AppTab.NEARBY, tabs[0])
         assertEquals(AppTab.FAVORITES, tabs[1])
+        assertEquals(AppTab.SETTINGS, tabs[2])
 
         // Verify label stability
         assertEquals("Quanh đây", AppTab.NEARBY.label)
         assertEquals("Yêu thích", AppTab.FAVORITES.label)
+        assertEquals("Cài đặt", AppTab.SETTINGS.label)
     }
 }

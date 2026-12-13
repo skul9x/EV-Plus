@@ -15,6 +15,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +91,7 @@ class FirebaseAuthManager(
             _authState.value = AuthState.Authenticated(user)
             Result.success(user)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             _authState.value = AuthState.Error(e.message ?: "Anonymous sign-in failed")
             Result.failure(e)
         }
@@ -117,6 +119,7 @@ class FirebaseAuthManager(
             val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
             signInWithGoogleCredential(authCredential)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             _authState.value = AuthState.Error(e.message ?: "Google Sign-In failed")
             Result.failure(e)
         }
@@ -144,6 +147,7 @@ class FirebaseAuthManager(
             _authState.value = AuthState.Authenticated(user)
             Result.success(user)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             _authState.value = AuthState.Error(e.message ?: "Credential sign-in failed")
             Result.failure(e)
         }
@@ -152,15 +156,19 @@ class FirebaseAuthManager(
     override suspend fun signOut(activityContext: Context?): Result<Unit> = withContext(dispatcher) {
         try {
             if (activityContext != null) {
-                runCatching {
+                try {
                     val credentialManager = credentialManagerProvider(activityContext)
                     credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
             }
             runCatching { auth.signOut() }
             _authState.value = AuthState.Unauthenticated
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             _authState.value = AuthState.Error(e.message ?: "Sign-out failed")
             Result.failure(e)
         }

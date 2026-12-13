@@ -17,6 +17,12 @@ import androidx.car.app.model.Row
 import androidx.car.app.testing.TestCarContext
 import com.evcs.favorites.data.model.PowerPort
 import com.evcs.favorites.data.model.Station
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -40,8 +46,10 @@ class CarScreensTemplateTest {
 
     private lateinit var testCarContext: CarContext
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Before
     fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         androidx.arch.core.executor.ArchTaskExecutor.getInstance().setDelegate(object : androidx.arch.core.executor.TaskExecutor() {
             override fun executeOnDiskIO(runnable: Runnable) = runnable.run()
             override fun postToMainThread(runnable: Runnable) = runnable.run()
@@ -59,9 +67,11 @@ class CarScreensTemplateTest {
         testCarContext = TestCarContext.createCarContext(fakeContext)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @org.junit.After
     fun tearDown() {
         androidx.arch.core.executor.ArchTaskExecutor.getInstance().setDelegate(null)
+        Dispatchers.resetMain()
     }
 
     private fun createSampleStation(
@@ -363,5 +373,8 @@ class CarScreensTemplateTest {
         val screen = session.onCreateScreen(android.content.Intent())
         assertNotNull(screen)
         assertTrue("Session must initialize MainCarScreen as root", screen is MainCarScreen)
+        kotlinx.coroutines.runBlocking {
+            (screen as? MainCarScreen)?.getRefreshJob()?.cancelAndJoin()
+        }
     }
 }

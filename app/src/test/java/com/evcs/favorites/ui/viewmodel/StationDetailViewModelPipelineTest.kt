@@ -142,6 +142,20 @@ class StationDetailViewModelPipelineTest {
             lastPingBusy = totalBusy
             return Result.success(Unit)
         }
+
+        override suspend fun sendTelemetryUpdate(
+            stationId: String,
+            apiToken: String,
+            totalBusy: Int,
+            chargingKw: Map<Int, Int>,
+            uToken: String?
+        ): Result<Unit> {
+            pingDispatched = true
+            lastPingStationId = stationId
+            lastPingApiToken = apiToken
+            lastPingBusy = totalBusy
+            return Result.success(Unit)
+        }
     }
 
     private fun createTestStation(

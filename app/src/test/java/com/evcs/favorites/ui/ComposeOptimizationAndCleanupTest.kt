@@ -153,23 +153,25 @@ class ComposeOptimizationAndCleanupTest {
 
     @Test
     fun testScreenComposableSignaturesAndCleanups() {
-        // 1. NearbyScreen signature verification for backward-compatibility
+        // 1. NearbyScreen signature verification
         val nearbyMethods = Class.forName("com.evcs.favorites.ui.screens.NearbyScreenKt").declaredMethods
         val nearbyScreenMethod = nearbyMethods.firstOrNull { it.name == "NearbyScreen" }
         assertNotNull("NearbyScreen composable function must exist", nearbyScreenMethod)
         val nearbyParamTypes = nearbyScreenMethod!!.parameterTypes
-        val hasCookieParamInNearby = nearbyParamTypes.any { it == String::class.java }
-        assertTrue("NearbyScreen must retain cookieHeader: String? parameter for caller compatibility", hasCookieParamInNearby)
+        assertTrue(
+            "NearbyScreen must accept NearbyViewModel parameter",
+            nearbyParamTypes.any { it == com.evcs.favorites.ui.viewmodel.NearbyViewModel::class.java }
+        )
 
         // 2. FavoritesScreen signature verification for backward-compatibility
         val favoritesMethods = Class.forName("com.evcs.favorites.ui.screens.FavoritesScreenKt").declaredMethods
         val favoritesScreenMethod = favoritesMethods.firstOrNull { it.name == "FavoritesScreen" }
         assertNotNull("FavoritesScreen composable function must exist", favoritesScreenMethod)
         val favParamTypes = favoritesScreenMethod!!.parameterTypes
-        val hasCookieParamInFav = favParamTypes.any { it == String::class.java }
-        val hasIsSigningInParamInFav = favParamTypes.any { it == java.lang.Boolean.TYPE || it == java.lang.Boolean::class.java }
-        assertTrue("FavoritesScreen must retain cookieHeader parameter", hasCookieParamInFav)
-        assertTrue("FavoritesScreen must retain isSigningIn parameter", hasIsSigningInParamInFav)
+        val hasUiStateParamInFav = favParamTypes.any { it == com.evcs.favorites.ui.state.FavoritesUiState::class.java }
+        val hasIsSyncingParamInFav = favParamTypes.any { it == java.lang.Boolean.TYPE || it == java.lang.Boolean::class.java }
+        assertTrue("FavoritesScreen must accept FavoritesUiState parameter", hasUiStateParamInFav)
+        assertTrue("FavoritesScreen must retain boolean syncing state parameter", hasIsSyncingParamInFav)
 
         // 3. Verify NearbyScreen.kt source does not contain mutableStateOf(0L) on lastHandledRefreshTimestamp
         val nearbySource = resolveSourceFile("src/main/java/com/evcs/favorites/ui/screens/NearbyScreen.kt")
@@ -183,30 +185,18 @@ class ComposeOptimizationAndCleanupTest {
             "NearbyScreen must not use mutableStateOf(0L) for lastHandledRefreshTimestamp",
             nearbyContent.contains("var lastHandledRefreshTimestamp by remember { mutableStateOf(0L) }")
         )
-        assertTrue(
-            "NearbyScreen must suppress UNUSED_PARAMETER on cookieHeader",
-            nearbyContent.contains("@Suppress(\"UNUSED_PARAMETER\") cookieHeader")
-        )
 
         // 4. Verify FavoritesScreen.kt source does not have shadowing on activeStationForDetail
         val favoritesSource = resolveSourceFile("src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt")
         assertTrue("FavoritesScreen source file must exist", favoritesSource.exists())
         val favContent = favoritesSource.readText()
         assertTrue(
-            "FavoritesScreen must rename local variable to targetStationForDetail",
-            favContent.contains("val targetStationForDetail = selectedStationForDetail")
+            "FavoritesScreen must derive stationForDetail from effectiveDetailState or activeStationForDetail",
+            favContent.contains("val stationForDetail = effectiveDetailState.station ?: activeStationForDetail")
         )
         assertFalse(
             "FavoritesScreen must not shadow activeStationForDetail",
             favContent.contains("val activeStationForDetail = selectedStationForDetail")
-        )
-        assertTrue(
-            "FavoritesScreen must suppress UNUSED_PARAMETER on cookieHeader",
-            favContent.contains("@Suppress(\"UNUSED_PARAMETER\") cookieHeader")
-        )
-        assertTrue(
-            "FavoritesScreen must suppress UNUSED_PARAMETER on isSigningIn",
-            favContent.contains("@Suppress(\"UNUSED_PARAMETER\") isSigningIn")
         )
 
         // 5. Verify StationDetailCarScreen.kt pre-API 7 fallback has @Suppress("DEPRECATION")

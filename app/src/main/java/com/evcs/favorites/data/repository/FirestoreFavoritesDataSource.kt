@@ -6,6 +6,7 @@ import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -26,7 +27,22 @@ interface FirestoreFavoritesDataSource {
     /**
      * Overwrites or creates the favorites document with full [favoritesMap] and [updatedAt] timestamp.
      */
-    suspend fun saveAllFavorites(userId: String, favoritesMap: Map<String, Any>, updatedAt: Long): Result<Unit>
+    suspend fun saveAllFavorites(
+        userId: String,
+        favoritesMap: Map<String, Any>,
+        updatedAt: Long
+    ): Result<Unit>
+
+    /**
+     * Overwrites or creates the favorites document with full [favoritesMap], [updatedAt] timestamp,
+     * and optional [deletedMap] tombstones.
+     */
+    suspend fun saveAllFavorites(
+        userId: String,
+        favoritesMap: Map<String, Any>,
+        updatedAt: Long,
+        deletedMap: Map<String, Long>
+    ): Result<Unit> = saveAllFavorites(userId, favoritesMap, updatedAt)
 
     /**
      * Atomically adds or updates a single favorite station entry under `favorites.<stationId>`.
@@ -74,6 +90,7 @@ class DefaultFirestoreFavoritesDataSource(
                 Result.success(snapshot.data)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -82,15 +99,26 @@ class DefaultFirestoreFavoritesDataSource(
         userId: String,
         favoritesMap: Map<String, Any>,
         updatedAt: Long
+    ): Result<Unit> = saveAllFavorites(userId, favoritesMap, updatedAt, emptyMap())
+
+    override suspend fun saveAllFavorites(
+        userId: String,
+        favoritesMap: Map<String, Any>,
+        updatedAt: Long,
+        deletedMap: Map<String, Long>
     ): Result<Unit> = withContext(ioDispatcher) {
         try {
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "favorites" to favoritesMap,
                 "updated_at" to updatedAt
             )
+            if (deletedMap.isNotEmpty()) {
+                payload["deleted"] = deletedMap
+            }
             getFavoritesDocumentRef(userId).set(payload).await()
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -110,6 +138,7 @@ class DefaultFirestoreFavoritesDataSource(
             getFavoritesDocumentRef(userId).set(payload, SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -127,6 +156,7 @@ class DefaultFirestoreFavoritesDataSource(
             ).await()
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -156,10 +186,22 @@ class FakeFirestoreFavoritesDataSource(
         userId: String,
         favoritesMap: Map<String, Any>,
         updatedAt: Long
+    ): Result<Unit> = saveAllFavorites(userId, favoritesMap, updatedAt, emptyMap())
+
+    override suspend fun saveAllFavorites(
+        userId: String,
+        favoritesMap: Map<String, Any>,
+        updatedAt: Long,
+        deletedMap: Map<String, Long>
     ): Result<Unit> {
         val doc = documents.getOrPut(userId) { mutableMapOf() }
         doc["favorites"] = favoritesMap.toMutableMap()
         doc["updated_at"] = updatedAt
+        if (deletedMap.isNotEmpty()) {
+            doc["deleted"] = deletedMap.toMutableMap()
+        } else {
+            doc.remove("deleted")
+        }
         return Result.success(Unit)
     }
 
@@ -303,6 +345,25 @@ fun Station.toFirestoreMap(fallbackTimestamp: Long = System.currentTimeMillis() 
             )
         }
     )
+}
+
+/**
+ * Parses deletion tombstones (`deleted` map of `stationId -> deletedAtEpochSeconds`)
+ * from a raw Firestore favorites document.
+ */
+fun parseDeletedTombstones(documentData: Map<String, Any>?): Map<String, Long> {
+    if (documentData == null) return emptyMap()
+    val rawDeleted = documentData["deleted"] as? Map<*, *> ?: return emptyMap()
+    val result = mutableMapOf<String, Long>()
+    for ((key, value) in rawDeleted) {
+        val stationId = key as? String ?: continue
+        val rawTs = (value as? Number)?.toLong() ?: continue
+        val normalized = normalizeTimestampSeconds(rawTs)
+        if (normalized > 0L) {
+            result[stationId] = normalized
+        }
+    }
+    return result
 }
 
 /**

@@ -156,7 +156,7 @@ class StationDetailModalTest {
         assertEquals("vinfast-tram-sac-dak-lak-1", specialVfSlug)
         val specialVfUrl = StationUrlBuilder.buildStationDetailUrl(specialVfName, "DLK0001")
         assertEquals(
-            "https://evcs.vn/tram-sac-vinfast-tram-sac-dak-lak-1-dlk0001.html",
+            "https://evcs.vn/tram-sac-vinfast-dak-lak-1-dlk0001.html",
             specialVfUrl
         )
 

@@ -340,11 +340,11 @@ class StationDetailTelemetryAnd24hHistoryIntegrationTest {
             pingBody
         )
 
-        // Request 4: REST 24h history (GET /history?sid=...&t=...)
+        // Request 4: REST 24h history (GET /history?f=c&sid=...&t=...)
         val req4 = recordedRequests.find { it.path?.startsWith("/history") == true }
         assertNotNull("History request must be recorded", req4)
         assertEquals("GET", req4!!.method)
-        assertEquals("/history?sid=station_vinfast_e2e_01&t=api_tok_e2e_beta", req4.path)
+        assertEquals("/history?f=c&sid=station_vinfast_e2e_01&t=api_tok_e2e_beta", req4.path)
         val cookieHeader = req4.getHeader("Cookie")
         if (cookieHeader != null) {
             assertFalse("__Host-tp cookie must NOT be sent to history", cookieHeader.contains("__Host-tp"))

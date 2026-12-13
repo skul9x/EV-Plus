@@ -38,11 +38,10 @@ class StationDetailCarScreen(
             paneBuilder.addRow(rowBuilder.build())
         }
 
-        // Primary Action: "⚡ DẪN ĐƯỜNG & THEO DÕI" with CarColor.GREEN and Action.FLAG_PRIMARY
-        val primaryAction = Action.Builder()
+        // Primary Action: "⚡ DẪN ĐƯỜNG & THEO DÕI" with CarColor.GREEN and Action.FLAG_PRIMARY (API 4+)
+        val primaryActionBuilder = Action.Builder()
             .setTitle(paneSpec.primaryActionTitle)
             .setBackgroundColor(CarColor.GREEN)
-            .setFlags(Action.FLAG_PRIMARY)
             .setOnClickListener {
                 if (onNavigateAction != null) {
                     onNavigateAction.invoke(station)
@@ -50,7 +49,10 @@ class StationDetailCarScreen(
                     dispatchNavigation(station)
                 }
             }
-            .build()
+        if (effectiveCarApiLevel >= 4) {
+            primaryActionBuilder.setFlags(Action.FLAG_PRIMARY)
+        }
+        val primaryAction = primaryActionBuilder.build()
         paneBuilder.addAction(primaryAction)
 
         val pane = paneBuilder.build()

@@ -580,6 +580,7 @@ class FocusModeTelemetryEngine(
             offlineMessage = null,
             connectionStatus = FocusConnectionStatus.CONNECTED
         )
+        voiceAlertPolicy?.reset(newBaselineSlots = avail, newDistanceKm = dist)
     }
 
     /**

@@ -86,7 +86,9 @@ class NearbyPreFilterAndInitialScanTest {
         }
     }
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         override suspend fun calculateRoutes(
             originLat: Double,
             originLng: Double,
@@ -157,7 +159,7 @@ class NearbyPreFilterAndInitialScanTest {
             permissionGranted = true
             locationToReturn = createMockLocation(21.0285, 105.8542)
         }
-        fakeRoutingCoordinator = FakeRoutingCoordinator()
+        fakeRoutingCoordinator = FakeRoutingCoordinator(testDispatcher)
 
         stationAc = createTestStation("st_ac", "Trạm AC", 21.0286, 105.8543, listOf(11_000L to "AC 11kW"))
         stationDc30 = createTestStation("st_dc30", "Trạm DC 30", 21.0287, 105.8544, listOf(30_000L to "DC 30kW"))
@@ -178,6 +180,22 @@ class NearbyPreFilterAndInitialScanTest {
     private fun createViewModel(
         smartPrefs: SmartFilterPreferences = smartFilterPreferences
     ): NearbyViewModel {
+        val fakeHereClient = object : com.evcs.favorites.data.network.here.HereEvApiClient() {
+            override suspend fun fetchNearbyAvailableAcStations(
+                latitude: Double,
+                longitude: Double,
+                radiusMeters: Int,
+                maxLimit: Int,
+                nameResolver: com.evcs.favorites.focus.EvcsStationNameResolver?
+            ): Result<List<Station>> {
+                val acStations = fakeRepository.nearbyResult.getOrDefault(emptyList()).filter { st ->
+                    !st.depotStatus.equals("Maintaining", ignoreCase = true) &&
+                        !st.depotStatus.equals("OutOfService", ignoreCase = true) &&
+                        st.powers.any { p -> (p.typeWatts in 11_000L..22_000L && p.typeWatts != 20_000L) && p.availablePlugs > 0 }
+                }
+                return Result.success(acStations.take(maxLimit))
+            }
+        }
         return NearbyViewModel(
             repository = fakeRepository,
             sessionManager = sessionManager,
@@ -186,6 +204,7 @@ class NearbyPreFilterAndInitialScanTest {
             routingCoordinator = fakeRoutingCoordinator,
             filterPreferences = filterPreferences,
             smartFilterPreferences = smartPrefs,
+            hereEvApiClient = fakeHereClient,
             dispatcher = testDispatcher,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,

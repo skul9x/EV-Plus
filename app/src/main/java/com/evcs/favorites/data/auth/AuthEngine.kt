@@ -1,5 +1,6 @@
 package com.evcs.favorites.data.auth
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,6 +158,7 @@ class AuthEngine(
                 Result.success(csrfToken)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -226,6 +228,7 @@ class AuthEngine(
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -290,6 +293,7 @@ class AuthEngine(
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }

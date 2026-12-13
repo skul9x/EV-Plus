@@ -262,7 +262,7 @@ class FocusMode20kWSupportTest {
         assertEquals("⚡ 60kW (1/4)  |  20kW (2/2)", state.detailedDcTiersText)
 
         val viewState = FocusModeViewLayoutHelper.formatViewState(state)
-        assertEquals("VinFast Nguyễn Văn Sáng", viewState.stationName)
+        assertEquals("Nguyễn Văn Sáng", viewState.stationName)
         assertEquals("⚡ 60kW (1/4)  |  20kW (2/2)", viewState.detailedTiersText)
         assertEquals(FocusBadgeColor.GREEN, viewState.badgeColorToken)
 

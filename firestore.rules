@@ -2,7 +2,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /users/{userId}/userdata/favorites {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.resource.data.keys().hasOnly(['favorites', 'updated_at', 'deleted'])
+        && request.resource.data.favorites is map
+        && request.resource.data.favorites.size() <= 200
+        && request.resource.data.updated_at is int
+        && (!('deleted' in request.resource.data) || (request.resource.data.deleted is map && request.resource.data.deleted.size() <= 200));
     }
   }
 }

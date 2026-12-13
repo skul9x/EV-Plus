@@ -21,6 +21,7 @@ import com.evcs.favorites.di.DefaultAppContainer
 import com.evcs.favorites.domain.location.DistanceCalculator
 import com.google.android.gms.location.LocationServices
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,6 +110,7 @@ class MainCarScreen(
                         }
                         if (cached.isNotEmpty()) {
                             stations = CarStationFormatter.sortStationsByProximity(cached, currentUserLocation)
+                            isLoading = false
                             invalidate()
                         }
                     }
@@ -128,7 +130,8 @@ class MainCarScreen(
                         repo.getCachedFavorites()
                     }
                     stations = CarStationFormatter.sortStationsByProximity(freshOrCached, currentUserLocation)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     val fallbackCached = withContext(ioDispatcher) {
                         repo.getCachedFavorites()
                     }
@@ -164,9 +167,13 @@ class MainCarScreen(
                             .addOnFailureListener {
                                 if (cont.isActive) cont.resume(null)
                             }
+                            .addOnCanceledListener {
+                                if (cont.isActive) cont.resume(null)
+                            }
                     }
                 }?.let { Pair(it.latitude, it.longitude) }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 null
             }
         }
@@ -204,15 +211,9 @@ class MainCarScreen(
             itemListBuilder.setNoItemsMessage(CarPaneSpec.EMPTY_STATIONS_MESSAGE)
         } else {
             for (station in displayStations) {
-                val markerColor = if (station.totalAvailablePlugs > 0) CarColor.GREEN else CarColor.RED
-                val place = Place.Builder(CarLocation.create(station.latitude, station.longitude))
-                    .setMarker(PlaceMarker.Builder().setColor(markerColor).build())
-                    .build()
-
                 val rowBuilder = Row.Builder()
                     .setTitle(CarStationFormatter.formatTitle(station))
                     .addText(CarStationFormatter.formatSubtitleSpannable(station))
-                    .setMetadata(Metadata.Builder().setPlace(place).build())
                     .setBrowsable(true)
                     .setOnClickListener {
                         screenManager.push(
@@ -223,6 +224,16 @@ class MainCarScreen(
                             )
                         )
                     }
+
+                val hasValidCoords = !station.latitude.isNaN() && !station.longitude.isNaN() &&
+                    (station.latitude != 0.0 || station.longitude != 0.0)
+                if (hasValidCoords) {
+                    val markerColor = if (station.totalAvailablePlugs > 0) CarColor.GREEN else CarColor.RED
+                    val place = Place.Builder(CarLocation.create(station.latitude, station.longitude))
+                        .setMarker(PlaceMarker.Builder().setColor(markerColor).build())
+                        .build()
+                    rowBuilder.setMetadata(Metadata.Builder().setPlace(place).build())
+                }
 
                 itemListBuilder.addItem(rowBuilder.build())
             }

@@ -66,7 +66,9 @@ class NearbyRoadDistanceRoutingIntegrationTest {
         override suspend fun getFreshLocation(): Location? = locationToReturn
     }
 
-    class ControllableFakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class ControllableFakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount: Int = 0
         var gate: CompletableDeferred<Unit>? = null
         var metricsProvider: (destinations: List<RoutingDestination>) -> Map<String, DrivingMetrics> = { dests ->
@@ -155,7 +157,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
             permissionGranted = true
             locationToReturn = createMockLocation(21.0285, 105.8542)
         }
-        fakeCoordinator = ControllableFakeRoutingCoordinator()
+        fakeCoordinator = ControllableFakeRoutingCoordinator(testDispatcher)
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
         filterPrefs = NearbyFilterPreferences(storage = sessionStorage)
 
@@ -183,7 +185,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
      * top10DisplayStations is dynamically reordered strictly by ascending road distance.
      */
     @Test
-    fun testScanNearbyStations_initiallyShowsHaversine_thenResortsByRoadDistance() = runTest {
+    fun testScanNearbyStations_initiallyShowsHaversine_thenResortsByRoadDistance() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -244,7 +246,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
      * with 2.0 km Haversine / 5.5 km road distance upon route arrival.
      */
     @Test
-    fun testInversionResolution_stationWithShorterRoadDistanceBecomesFirst() = runTest {
+    fun testInversionResolution_stationWithShorterRoadDistanceBecomesFirst() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -282,7 +284,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
      * re-sorting on the filtered Top 10 subset.
      */
     @Test
-    fun testWattageFilterToggle_recomputesAndSortsByRoadDistance() = runTest {
+    fun testWattageFilterToggle_recomputesAndSortsByRoadDistance() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -354,7 +356,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
      * Calling refresh() maintains proper road-distance sorting with updated coordinates.
      */
     @Test
-    fun testRefresh_preservesOrUpdatesRoadDistanceSorting() = runTest {
+    fun testRefresh_preservesOrUpdatesRoadDistanceSorting() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -401,7 +403,7 @@ class NearbyRoadDistanceRoutingIntegrationTest {
      * the station list remains valid and sorted without crashes.
      */
     @Test
-    fun testRoutingCoordinatorFailure_retainsHaversineFallbackGracefully() = runTest {
+    fun testRoutingCoordinatorFailure_retainsHaversineFallbackGracefully() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)

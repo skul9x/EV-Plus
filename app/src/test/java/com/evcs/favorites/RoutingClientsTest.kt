@@ -189,7 +189,7 @@ class RoutingClientsTest {
         assertEquals("POST", recordedRequest.method)
         assertEquals("/distanceMatrix/v2:computeRouteMatrix", recordedRequest.path)
         assertEquals("AIzaSyTestKey_12345", recordedRequest.getHeader("X-Goog-Api-Key"))
-        assertEquals("com.evcs.favorites", recordedRequest.getHeader("X-Android-Package"))
+        assertEquals("com.evplus.app", recordedRequest.getHeader("X-Android-Package"))
         assertEquals(
             "originIndex,destinationIndex,status,condition,distanceMeters,duration,staticDuration",
             recordedRequest.getHeader("X-Goog-FieldMask")

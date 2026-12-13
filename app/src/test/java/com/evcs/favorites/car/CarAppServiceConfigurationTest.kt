@@ -138,7 +138,7 @@ class CarAppServiceConfigurationTest {
                     hasCarAppDesc = true
                 }
                 "com.google.android.gms.car.notification.SmallIcon" -> {
-                    assertEquals("@mipmap/ic_launcher", el.getAttribute("android:resource"))
+                    assertEquals("@drawable/ic_car_notification", el.getAttribute("android:resource"))
                     hasSmallIcon = true
                 }
             }

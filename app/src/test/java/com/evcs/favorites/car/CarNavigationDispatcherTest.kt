@@ -267,9 +267,10 @@ class CarNavigationDispatcherTest {
             timestamp = simulatedTime
         )
         assertNotNull("Must trigger alternative station voice announcement", altAlert)
-        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND, altAlert)
-        assertTrue(altAlert?.text?.contains("Trạm hiện tại đã hết trụ") == true)
-        assertTrue(altAlert?.text?.contains("1.5 km còn 4 trụ trống") == true)
+        assertEquals(FocusVoiceAlert.ALTERNATIVE_FOUND.type, altAlert?.type)
+        assertTrue(altAlert?.text?.contains("Trạm bạn muốn tới hiện tại đã hết cổng") == true)
+        assertTrue(altAlert?.text?.contains("1.5 cây số") == true)
+        assertTrue(altAlert?.text?.contains("còn 4 cổng") == true)
 
         // -----------------------------------------------------------------------------------------
         // Scenario 3: Vehicle approaches within 2km of destination station
@@ -291,7 +292,7 @@ class CarNavigationDispatcherTest {
             timestamp = simulatedTime
         )
         assertNotNull("Distance <= 2km boundary crossing must trigger arrival prompt", nearProximity)
-        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER, nearProximity)
+        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER.type, nearProximity?.type)
         assertTrue(nearProximity?.text?.contains("Sắp đến trạm sạc") == true)
         assertTrue(nearProximity?.text?.contains("1.8 km") == true)
 
@@ -437,10 +438,8 @@ class CarNavigationDispatcherTest {
         assertEquals(1, itemList.items.size)
         val firstRow = itemList.items[0] as Row
 
-        // Row has action for 1-tap direct navigation
-        assertEquals("Row must have direct navigation action", 1, firstRow.actions.size)
-        val action = firstRow.actions[0]
-        assertEquals(CarPaneSpec.ACTION_NAVIGATE_AND_MONITOR, action.title?.toString())
+        // Row is browsable (Car API 1 PlaceListMapTemplate compliance) to open detail & navigation
+        assertTrue("Row must be browsable for detail navigation", firstRow.isBrowsable)
 
         // Trigger direct navigation
         mainScreen.navigateToStation(station)

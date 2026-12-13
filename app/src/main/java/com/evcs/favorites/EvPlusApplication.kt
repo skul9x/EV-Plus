@@ -9,6 +9,10 @@ import com.evcs.favorites.data.network.AppOkHttpClientProvider
 import com.evcs.favorites.data.network.EvcsMediaRefererInterceptor
 import com.evcs.favorites.di.AppContainer
 import com.evcs.favorites.di.DefaultAppContainer
+import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.AppCheckProviderFactory
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -20,8 +24,28 @@ class EvPlusApplication : Application(), ImageLoaderFactory {
  
     override fun onCreate() {
         super.onCreate()
+        initFirebaseAppCheckSafely()
         CoroutineScope(Dispatchers.IO).launch {
             AppOkHttpClientProvider.installDiskCache(cacheDir.resolve("http_cache"))
+        }
+    }
+
+    private fun initFirebaseAppCheckSafely() {
+        runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+            if (FirebaseApp.getApps(this).isNotEmpty()) {
+                val factory: AppCheckProviderFactory = if (BuildConfig.DEBUG) {
+                    runCatching {
+                        val clazz = Class.forName("com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory")
+                        clazz.getMethod("getInstance").invoke(null) as AppCheckProviderFactory
+                    }.getOrElse { PlayIntegrityAppCheckProviderFactory.getInstance() }
+                } else {
+                    PlayIntegrityAppCheckProviderFactory.getInstance()
+                }
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(factory)
+            }
         }
     }
 
@@ -53,7 +77,7 @@ class EvPlusApplication : Application(), ImageLoaderFactory {
                 AppOkHttpClientProvider.getSharedClient()
                     .newBuilder()
                     .cache(null)
-                    .addInterceptor(EvcsMediaRefererInterceptor())
+                    .addNetworkInterceptor(EvcsMediaRefererInterceptor())
                     .build()
             }
             .respectCacheHeaders(false) // Cache images regardless of missing/short CDN cache headers

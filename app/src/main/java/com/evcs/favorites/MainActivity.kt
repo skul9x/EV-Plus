@@ -56,7 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.evcs.favorites.data.api.EvcsApiClient
 import com.evcs.favorites.data.auth.AuthEngine
-import com.evcs.favorites.data.auth.EncryptedSharedPrefsStorage
+import com.evcs.favorites.data.auth.KeystoreAesGcmStorage
 import com.evcs.favorites.data.auth.PlainSharedPrefsStorage
 import com.evcs.favorites.data.auth.SessionManager
 import com.evcs.favorites.data.preferences.FocusModePreferences
@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch(Dispatchers.IO) {
-            EncryptedSharedPrefsStorage.getInstance(applicationContext).warmUp()
+            KeystoreAesGcmStorage.getInstance(applicationContext).warmUp()
             PlainSharedPrefsStorage.getInstance(applicationContext).warmUp()
             repository.initializeAsync()
         }
@@ -373,9 +373,7 @@ fun FavoritesApp(
                                     },
                                     onSignOutClick = {
                                         activity?.let { act ->
-                                            act.lifecycleScope.launch {
-                                                viewModel.authService?.signOut(act)
-                                            }
+                                            viewModel.logout(act)
                                         }
                                     },
                                     isSyncing = isSyncing,

@@ -1,0 +1,12 @@
+# Copy this file to local.properties (which is gitignored) and fill in your values.
+# Never commit real API keys or secrets to version control.
+
+# Android SDK path (example)
+# sdk.dir=/path/to/Android/Sdk
+
+# Third-party API & Telemetry Secrets (BuildConfig injection)
+EVCS_HMAC_SECRET=
+HERE_EXTRACTED_API_KEY=
+EVCS_SEARCH_TOKEN=
+HERE_OAUTH_KEY_ID=
+HERE_OAUTH_KEY_SECRET=

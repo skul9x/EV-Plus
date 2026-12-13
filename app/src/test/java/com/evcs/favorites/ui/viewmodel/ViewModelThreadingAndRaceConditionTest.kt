@@ -125,7 +125,9 @@ class ViewModelThreadingAndRaceConditionTest {
     }
     """.trimIndent()
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount = 0
 
         override suspend fun calculateRoutes(
@@ -189,7 +191,7 @@ class ViewModelThreadingAndRaceConditionTest {
         repository = EvcsRepository(apiClient = apiClient, cacheStorage = sessionStorage, autoResolveCoordinates = false)
         authEngine = AuthEngine(sessionManager, okHttpClient, baseUrl)
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(testDispatcher)
     }
 
     @After

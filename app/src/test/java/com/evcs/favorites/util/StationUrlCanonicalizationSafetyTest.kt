@@ -126,24 +126,24 @@ class StationUrlCanonicalizationSafetyTest {
 
     @Test
     fun testStationNameSanitizerPrefixStrippingAndPreservation() {
-        // Vietnamese prefix stripping
-        assertEquals("VinFast Mega Mall Smart City", StationNameSanitizer.sanitize("Trạm sạc VinFast Mega Mall Smart City"))
-        assertEquals("VinFast Times City", StationNameSanitizer.sanitize("Trạm sạc xe điện VinFast Times City"))
-        assertEquals("VinFast Long Biên", StationNameSanitizer.sanitize("Trụ sạc VinFast Long Biên"))
+        // Vietnamese & VinFast prefix stripping
+        assertEquals("Mega Mall Smart City", StationNameSanitizer.sanitize("Trạm sạc VinFast Mega Mall Smart City"))
+        assertEquals("Times City", StationNameSanitizer.sanitize("Trạm sạc xe điện VinFast Times City"))
+        assertEquals("Long Biên", StationNameSanitizer.sanitize("Trụ sạc VinFast Long Biên"))
         assertEquals("EV One", StationNameSanitizer.sanitize("Trạm sạc EV One"))
 
         // Hyphen / colon after prefix
-        assertEquals("VinFast Mega Mall", StationNameSanitizer.sanitize("Trạm sạc - VinFast Mega Mall"))
-        assertEquals("VinFast Mega Mall", StationNameSanitizer.sanitize("Trạm sạc: VinFast Mega Mall"))
+        assertEquals("Mega Mall", StationNameSanitizer.sanitize("Trạm sạc - VinFast Mega Mall"))
+        assertEquals("Mega Mall", StationNameSanitizer.sanitize("Trạm sạc: VinFast Mega Mall"))
 
         // Combined distance and station prefix
-        assertEquals("VinFast Ocean Park", StationNameSanitizer.sanitize("5.4km » Trạm sạc VinFast Ocean Park"))
-        assertEquals("VinFast Royal City", StationNameSanitizer.sanitize("12,5km - Trạm sạc xe điện VinFast Royal City"))
+        assertEquals("Ocean Park", StationNameSanitizer.sanitize("5.4km » Trạm sạc VinFast Ocean Park"))
+        assertEquals("Royal City", StationNameSanitizer.sanitize("12,5km - Trạm sạc xe điện VinFast Royal City"))
 
         // Preservation of legitimate non-prefix words
         assertEquals("Km 12 Quốc lộ 1A", StationNameSanitizer.sanitize("Km 12 Quốc lộ 1A"))
-        assertEquals("VinFast Trạm Dừng Nghỉ", StationNameSanitizer.sanitize("VinFast Trạm Dừng Nghỉ"))
-        assertEquals("VinFast - Trạm sạc Đắk Lắk #1", StationNameSanitizer.sanitize("VinFast - Trạm sạc Đắk Lắk #1"))
+        assertEquals("Trạm Dừng Nghỉ", StationNameSanitizer.sanitize("VinFast Trạm Dừng Nghỉ"))
+        assertEquals("Đắk Lắk #1", StationNameSanitizer.sanitize("VinFast - Trạm sạc Đắk Lắk #1"))
         assertEquals("EV ONE Trạm Sạc", StationNameSanitizer.sanitize("EV ONE Trạm Sạc"))
     }
 

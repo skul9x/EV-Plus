@@ -327,9 +327,10 @@ class AdaptiveMasterDetailLayoutTest {
         )
 
         // Verify AppTab entries and properties
-        assertEquals(2, AppTab.entries.size)
+        assertEquals(3, AppTab.entries.size)
         assertTrue(AppTab.entries.contains(AppTab.NEARBY))
         assertTrue(AppTab.entries.contains(AppTab.FAVORITES))
+        assertTrue(AppTab.entries.contains(AppTab.SETTINGS))
 
         assertNotNull(AppTab.NEARBY.label)
         assertNotNull(AppTab.NEARBY.selectedIcon)

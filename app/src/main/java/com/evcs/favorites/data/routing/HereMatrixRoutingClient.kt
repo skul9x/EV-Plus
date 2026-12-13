@@ -1,5 +1,6 @@
 package com.evcs.favorites.data.routing
 
+import com.evcs.favorites.BuildConfig
 import com.evcs.favorites.data.logging.DebugLoggingInterceptor
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
 import com.evcs.favorites.data.network.here.HereEvApiClient
@@ -31,7 +32,7 @@ import okhttp3.Response
  */
 open class HereMatrixRoutingClient(
     private val oauthManager: HereOAuthManager? = null,
-    private val apiKey: String = HereEvApiClient.VINFAST_EXTRACTED_API_KEY,
+    private val apiKey: String = BuildConfig.HERE_EXTRACTED_API_KEY,
     private val okHttpClient: OkHttpClient = defaultClient(),
     private val baseUrl: String = DEFAULT_BASE_URL
 ) {

@@ -317,7 +317,7 @@ class EvcsRepositoryTest {
 
         // Station 1: Enriched with search data
         val station1 = stations.first { it.id == "C.BNI0012" }
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ Enriched", station1.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ Enriched", station1.name)
         assertEquals(21.1452, station1.latitude, 0.0001)
         assertEquals(106.1553, station1.longitude, 0.0001)
         assertEquals("Normal", station1.depotStatus)
@@ -331,7 +331,7 @@ class EvcsRepositoryTest {
 
         // Station 2: Outside search radius - fallback metadata
         val station2 = stations.first { it.id == "C.BNI0311" }
-        assertEquals("VinFast - KĐT Tùng Bách", station2.name)
+        assertEquals("KĐT Tùng Bách", station2.name)
         assertEquals("Unknown", station2.depotStatus)
         assertEquals(0, station2.totalAvailablePlugs)
         assertEquals(0.0, station2.latitude, 0.0001)
@@ -385,7 +385,7 @@ class EvcsRepositoryTest {
         assertTrue(result.isSuccess)
         val stations = result.getOrThrow()
         assertEquals(1, stations.size)
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ", stations[0].name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", stations[0].name)
         assertEquals("Unknown", stations[0].depotStatus)
         assertEquals(0, stations[0].totalAvailablePlugs)
     }

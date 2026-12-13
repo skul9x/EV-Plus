@@ -74,7 +74,9 @@ class ForecastDecommissionViewModelPipelineTest {
         }
     }
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount = 0
 
         override suspend fun calculateRoutes(
@@ -201,7 +203,7 @@ class ForecastDecommissionViewModelPipelineTest {
             permissionGranted = true
             locationToReturn = createMockLocation(21.0285, 105.8542)
         }
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(testDispatcher)
         fakeRepository = TrackingEvcsRepository(sessionStorage, testDispatcher)
         routingPrefsManager = RoutingPreferencesManager(storage = sessionStorage)
         nearbyFilterPrefs = NearbyFilterPreferences(storage = sessionStorage)

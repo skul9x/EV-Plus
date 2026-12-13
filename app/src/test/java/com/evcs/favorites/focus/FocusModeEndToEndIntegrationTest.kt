@@ -390,9 +390,11 @@ class FocusModeEndToEndIntegrationTest {
             distanceKm = 1.4
         )
 
-        // Instantiate HereEvApiClient with default parameters targeting mock server
+        // Instantiate HereEvApiClient with synthetic test key targeting mock server
+        val testApiKey = "test-here-api-key"
         val hereApiClient = com.evcs.favorites.data.network.here.HereEvApiClient(
-            baseUrl = mockWebServer.url("/ev").toString()
+            baseUrl = mockWebServer.url("/ev").toString(),
+            defaultApiKey = testApiKey
         )
 
         val engine = FocusModeTelemetryEngine(
@@ -403,10 +405,10 @@ class FocusModeEndToEndIntegrationTest {
 
         val updatedState = engine.pollOnce()
 
-        // 1. Verify default API key was automatically attached in query parameters
+        // 1. Verify configured API key was automatically attached in query parameters
         val recordedRequest = mockWebServer.takeRequest()
         assertEquals(
-            com.evcs.favorites.data.network.here.HereEvApiClient.VINFAST_EXTRACTED_API_KEY,
+            testApiKey,
             recordedRequest.requestUrl?.queryParameter("apiKey")
         )
 

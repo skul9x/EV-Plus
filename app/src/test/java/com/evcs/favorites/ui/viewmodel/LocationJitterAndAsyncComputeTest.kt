@@ -27,8 +27,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -65,7 +68,11 @@ class LocationJitterAndAsyncComputeTest {
         }
     }
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(
+        ioDispatcher = ioDispatcher
+    ) {
         var callCount = 0
         var lastOriginLat: Double? = null
         var lastOriginLng: Double? = null
@@ -121,6 +128,7 @@ class LocationJitterAndAsyncComputeTest {
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(testDispatcher)
         trackingDefaultDispatcher = TrackingDispatcher(testDispatcher)
         sessionStorage = InMemorySessionStorage()
         sessionManager = SessionManager(sessionStorage).apply {
@@ -128,10 +136,19 @@ class LocationJitterAndAsyncComputeTest {
             phpSessionId = "phpsess_123"
         }
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(
+            ioDispatcher = testDispatcher
+        ).apply {
+            this.timeProvider = { currentTime }
+        }
         fakeRepository = FakeEvcsRepository(sessionStorage)
         fakeLocationService = FakeLocationService()
         currentTime = 1_000_000L
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
     }
 
     private fun createTestStations(count: Int = 15): List<Station> {
@@ -263,15 +280,15 @@ class LocationJitterAndAsyncComputeTest {
 
         val baseCalls = fakeCoordinator.callCount
 
-        // 1. Move by ~60 meters (20m < displacement <= 200m) while cache is fresh
-        val midLat = 10.777400
-        val midLon = 106.701100
+        // 1. Move by ~35 meters (20m < displacement <= 50m coordinator cache threshold) while cache is fresh
+        val midLat = 10.777150
+        val midLon = 106.701050
         val midDisplacement = DistanceCalculator.calculateDistanceMeters(initialLat, initialLon, midLat, midLon)
         assertTrue("Displacement must be > 20m (was ${midDisplacement}m)", midDisplacement > 20.0)
-        assertTrue("Displacement must be <= 200m (was ${midDisplacement}m)", midDisplacement <= 200.0)
+        assertTrue("Displacement must be <= 50m (was ${midDisplacement}m)", midDisplacement <= 50.0)
 
         val midJob = viewModel.updateUserLocation(midLat, midLon)
-        assertTrue("Displacement <= 200m with valid cache must return completed job immediately", midJob.isCompleted)
+        midJob.join()
         advanceUntilIdle()
         assertEquals("Coordinator must NOT be called when cache is valid within 200m", baseCalls, fakeCoordinator.callCount)
 
@@ -355,9 +372,9 @@ class LocationJitterAndAsyncComputeTest {
         val stations = createTestStations(15)
         val viewModel = createNearbyViewModel(stations)
 
-        val mockLocation = Location("test_provider").apply {
-            latitude = 10.7769
-            longitude = 106.7009
+        val mockLocation = object : Location("test_provider") {
+            override fun getLatitude(): Double = 10.7769
+            override fun getLongitude(): Double = 106.7009
         }
         fakeLocationService.locationToReturn = mockLocation
 

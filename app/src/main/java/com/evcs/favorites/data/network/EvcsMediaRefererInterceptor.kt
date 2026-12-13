@@ -20,7 +20,7 @@ class EvcsMediaRefererInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val host = request.url.host
-        if (!host.equals(targetHost, ignoreCase = true) || request.header("Referer") != null) {
+        if (!request.url.isHttps || !host.equals(targetHost, ignoreCase = true) || request.header("Referer") != null) {
             return chain.proceed(request)
         }
         val updatedRequest = request.newBuilder()

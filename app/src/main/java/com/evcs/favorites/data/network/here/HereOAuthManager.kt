@@ -1,7 +1,9 @@
 package com.evcs.favorites.data.network.here
 
+import com.evcs.favorites.BuildConfig
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
 import com.evcs.favorites.data.network.here.model.HereTokenResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,8 +59,10 @@ class HereOAuthManager(
 ) {
     companion object {
         const val DEFAULT_TOKEN_URL = "https://account.api.here.com/oauth2/token"
-        const val DEFAULT_ACCESS_KEY_ID = "jE5xt50qC7oIh1f32qMzA6hGznIU5mgH"
-        const val DEFAULT_ACCESS_KEY_SECRET = "vinfast-here-secret"
+        val DEFAULT_ACCESS_KEY_ID: String
+            get() = BuildConfig.HERE_OAUTH_KEY_ID
+        val DEFAULT_ACCESS_KEY_SECRET: String
+            get() = BuildConfig.HERE_OAUTH_KEY_SECRET
 
         private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
 
@@ -185,6 +189,9 @@ class HereOAuthManager(
      * Thread-safe with coroutine mutex to eliminate duplicate concurrent network calls.
      */
     suspend fun getAccessToken(forceRefresh: Boolean = false): Result<String> = mutex.withLock {
+        if (accessKeyId.isBlank() || accessKeySecret.isBlank()) {
+            return Result.failure(IllegalStateException("HERE OAuth credentials not configured"))
+        }
         val now = timeProvider()
         val current = cachedToken
         if (!forceRefresh && current != null && current.isFresh(now, bufferMinutes = 10L)) {
@@ -260,6 +267,7 @@ class HereOAuthManager(
                 Result.success(cached)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }

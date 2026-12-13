@@ -301,7 +301,7 @@ class FocusModeTelemetryEngineTest {
 
         assertNotNull("Should find an alternative recommendation", recommendation)
         assertEquals("cand_150kw_closest_available", recommendation!!.station.id)
-        assertEquals("VinFast Thao Dien", recommendation.station.name)
+        assertEquals("Thao Dien", recommendation.station.name)
         assertEquals(150_000L, recommendation.matchingPowerWatts)
         assertEquals(150, recommendation.matchingPowerKw)
         assertEquals(1, recommendation.availableDcSlots)
@@ -309,7 +309,7 @@ class FocusModeTelemetryEngineTest {
         assertTrue("Distance should be approximately 0.9km", recommendation.distanceKm in 0.7..1.2)
         assertTrue(
             "Display label should format correctly",
-            recommendation.displayRerouteLabel.startsWith("Đổi trạm: VinFast Thao Dien")
+            recommendation.displayRerouteLabel.startsWith("Đổi trạm: Thao Dien")
         )
 
         // Test integrated behavior in engine
@@ -374,26 +374,33 @@ class FocusModeTelemetryEngineTest {
 
         assertFalse(engine.isRunning)
         engine.start()
-        assertTrue(engine.isRunning)
+        try {
+            assertTrue(engine.isRunning)
 
-        // Advance 1ms for initial poll
-        testScheduler.advanceTimeBy(1)
-        assertEquals(1, pollCount)
+            // Advance 1ms for initial poll
+            testScheduler.advanceTimeBy(1)
+            assertEquals(1, pollCount)
 
-        // Advance by 5000ms (5s interval for near distance)
-        testScheduler.advanceTimeBy(5000)
-        assertEquals(2, pollCount)
+            // Advance by 10000ms (fixed 10s interval)
+            testScheduler.advanceTimeBy(FocusModeTelemetryEngine.INTERVAL_FIXED_MS)
+            testScheduler.runCurrent()
+            assertEquals(2, pollCount)
 
-        // Advance another 5000ms
-        testScheduler.advanceTimeBy(5000)
-        assertEquals(3, pollCount)
+            // Advance another 10000ms
+            testScheduler.advanceTimeBy(FocusModeTelemetryEngine.INTERVAL_FIXED_MS)
+            testScheduler.runCurrent()
+            assertEquals(3, pollCount)
 
-        // Stop engine cleanly
-        engine.stop()
-        assertFalse(engine.isRunning)
+            // Stop engine cleanly
+            engine.stop()
+            assertFalse(engine.isRunning)
 
-        // Advance further time; verify no further polling occurs
-        testScheduler.advanceTimeBy(20000)
-        assertEquals(3, pollCount)
+            // Advance further time; verify no further polling occurs
+            testScheduler.advanceTimeBy(20000)
+            testScheduler.runCurrent()
+            assertEquals(3, pollCount)
+        } finally {
+            engine.stop()
+        }
     }
 }

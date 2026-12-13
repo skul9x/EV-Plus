@@ -46,7 +46,7 @@ open class EvPlusCarSession : Session() {
                 if (testServiceStopper != null) {
                     testServiceStopper?.invoke(stopIntent)
                 } else {
-                    context.startService(stopIntent)
+                    context.stopService(Intent(context, FocusModeForegroundService::class.java))
                 }
             } else {
                 if (testServiceStopper != null) {

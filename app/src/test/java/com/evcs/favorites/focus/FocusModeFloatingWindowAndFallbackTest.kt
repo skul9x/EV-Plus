@@ -89,7 +89,7 @@ class FocusModeFloatingWindowAndFallbackTest {
 
         val viewState = FocusModeViewLayoutHelper.formatViewState(state)
 
-        assertEquals("VinFast Thảo Điền", viewState.stationName)
+        assertEquals("Thảo Điền", viewState.stationName)
         assertEquals("🟢 2/8 Trống (150kW)", viewState.badgeText)
         assertEquals(FocusBadgeColor.GREEN, viewState.badgeColorToken)
         assertFalse("Reroute must be disabled in normal state", viewState.isRerouteAvailable)
@@ -137,12 +137,12 @@ class FocusModeFloatingWindowAndFallbackTest {
 
         val viewState = FocusModeViewLayoutHelper.formatViewState(state)
 
-        assertEquals("VinFast Landmark 81", viewState.stationName)
+        assertEquals("Landmark 81", viewState.stationName)
         assertEquals("🔴 HẾT CHỖ!", viewState.badgeText)
         assertEquals(FocusBadgeColor.RED, viewState.badgeColorToken)
         assertTrue("Reroute CTA must be enabled when alternative station is present", viewState.isRerouteAvailable)
         assertNotNull(viewState.rerouteButtonText)
-        assertEquals("🔄 Đổi trạm: VinFast Pearl Plaza (+1.2km)", viewState.rerouteButtonText)
+        assertEquals("🔄 Đổi trạm: Pearl Plaza (+1.2km)", viewState.rerouteButtonText)
         assertFalse("State is not offline", viewState.isOffline)
         assertEquals("1.0 km", viewState.distanceText)
     }
@@ -199,7 +199,7 @@ class FocusModeFloatingWindowAndFallbackTest {
 
         val viewState = FocusModeViewLayoutHelper.formatViewState(state)
 
-        assertEquals("VinFast Hầm B2", viewState.stationName)
+        assertEquals("Hầm B2", viewState.stationName)
         assertEquals(offlineMsg, viewState.badgeText)
         assertEquals(FocusBadgeColor.AMBER, viewState.badgeColorToken)
         assertFalse("Reroute CTA must not be displayed during offline warning", viewState.isRerouteAvailable)
@@ -426,13 +426,13 @@ class FocusModeFloatingWindowAndFallbackTest {
         )
 
         assertEquals(0, engine.state.value.availableDcSlots)
-        assertEquals("VinFast Thảo Điền", engine.state.value.targetStation.name)
+        assertEquals("Thảo Điền", engine.state.value.targetStation.name)
 
         // Execute reroute switch
         engine.updateTargetStation(newStation)
 
         val updatedState = engine.state.value
-        assertEquals("VinFast Sala", updatedState.targetStation.name)
+        assertEquals("Sala", updatedState.targetStation.name)
         assertEquals(4, updatedState.availableDcSlots)
         assertEquals(6, updatedState.totalDcSlots)
         assertEquals(FocusConnectionStatus.CONNECTED, updatedState.connectionStatus)

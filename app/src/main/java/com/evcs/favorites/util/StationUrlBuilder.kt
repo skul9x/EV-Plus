@@ -54,18 +54,29 @@ object StationUrlBuilder {
         baseUrl: String = BASE_URL,
         evse: String? = null
     ): String {
+        val rawSlug = slugify(name)
         val sanitizedName = StationNameSanitizer.sanitize(name)
         val slug = slugify(sanitizedName)
         val cleanLocId = locationId.trim()
         var normalizedSlug = slug
-        while (normalizedSlug.startsWith("tram-sac-")) {
-            normalizedSlug = normalizedSlug.removePrefix("tram-sac-")
-        }
-        if (normalizedSlug == "tram-sac") {
-            normalizedSlug = ""
+        while (true) {
+            normalizedSlug = when {
+                normalizedSlug.startsWith("tram-sac-xe-dien-") -> normalizedSlug.removePrefix("tram-sac-xe-dien-")
+                normalizedSlug == "tram-sac-xe-dien" -> ""
+                normalizedSlug.startsWith("tram-sac-") -> normalizedSlug.removePrefix("tram-sac-")
+                normalizedSlug == "tram-sac" -> ""
+                normalizedSlug.startsWith("tru-sac-") -> normalizedSlug.removePrefix("tru-sac-")
+                normalizedSlug == "tru-sac" -> ""
+                else -> break
+            }
         }
 
-        val isVinFast = evse?.equals("VinFast", ignoreCase = true) ?: normalizedSlug.startsWith("vinfast")
+        val hasVinFastInRaw = rawSlug == "vinfast" ||
+            rawSlug.startsWith("vinfast-") ||
+            rawSlug.contains("-vinfast-") ||
+            rawSlug.endsWith("-vinfast")
+        val isVinFast = evse?.equals("VinFast", ignoreCase = true)
+            ?: (normalizedSlug.startsWith("vinfast") || hasVinFastInRaw)
 
         return if (isVinFast) {
             var cleanVinFastSlug = normalizedSlug

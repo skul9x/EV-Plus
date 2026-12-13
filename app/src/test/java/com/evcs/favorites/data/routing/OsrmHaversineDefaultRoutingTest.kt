@@ -88,7 +88,7 @@ class OsrmHaversineDefaultRoutingTest {
         {
           "code": 200000,
           "data": [
-            {"locationId": "station_fav_1", "stationName": "Vincom Đồng Khởi", "latitude": 10.7780, "longitude": 106.7020, "depotStatus": "Normal", "evsePowers": [{"type": 60000, "numberOfAvailableEvse": 2, "totalEvse": 2}]}
+            {"locationId": "station_fav_1", "stationName": "VinFast Vincom Đồng Khởi", "evse": "VinFast", "latitude": 10.7780, "longitude": 106.7020, "depotStatus": "Normal", "evsePowers": [{"type": 60000, "numberOfAvailableEvse": 2, "totalEvse": 2}]}
           ]
         }
     """.trimIndent()

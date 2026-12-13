@@ -5,21 +5,30 @@ import java.util.Locale
 /**
  * Types of voice alerts triggered during Focus Mode navigation.
  */
-enum class FocusVoiceAlert(private val defaultText: String) {
+enum class FocusVoiceAlertType(val defaultText: String) {
     STATION_FULL(FocusModeVoiceAlertPolicy.ALERT_TEXT_STATION_FULL),
     SLOT_AVAILABLE(FocusModeVoiceAlertPolicy.ALERT_TEXT_SLOT_AVAILABLE),
     ALTERNATIVE_FOUND(FocusModeVoiceAlertPolicy.ALERT_TEXT_ALTERNATIVE_FOUND),
-    PROXIMITY_REMINDER(FocusModeVoiceAlertPolicy.ALERT_TEXT_PROXIMITY_REMINDER);
+    PROXIMITY_REMINDER(FocusModeVoiceAlertPolicy.ALERT_TEXT_PROXIMITY_REMINDER)
+}
 
-    @Volatile
-    private var customText: String? = null
+/**
+ * Immutable voice alert event payload carrying alert [type] and localized [text].
+ */
+data class FocusVoiceAlert(
+    val type: FocusVoiceAlertType,
+    val text: String = type.defaultText
+) {
+    val name: String
+        get() = type.name
 
-    val text: String
-        get() = customText ?: defaultText
+    fun withText(text: String): FocusVoiceAlert = copy(text = text)
 
-    fun withText(text: String): FocusVoiceAlert {
-        this.customText = text
-        return this
+    companion object {
+        val STATION_FULL = FocusVoiceAlert(FocusVoiceAlertType.STATION_FULL)
+        val SLOT_AVAILABLE = FocusVoiceAlert(FocusVoiceAlertType.SLOT_AVAILABLE)
+        val ALTERNATIVE_FOUND = FocusVoiceAlert(FocusVoiceAlertType.ALTERNATIVE_FOUND)
+        val PROXIMITY_REMINDER = FocusVoiceAlert(FocusVoiceAlertType.PROXIMITY_REMINDER)
     }
 }
 
@@ -95,7 +104,8 @@ class FocusModeVoiceAlertPolicy(
     private var previousAvailableDcSlots: Int? = initialAvailableSlots
     private var previousDistanceRemainingKm: Double? = initialDistanceKm
     private var hasTriggeredProximityAlert: Boolean = false
-    private val lastAlertTimestampMap = mutableMapOf<FocusVoiceAlert, Long>()
+    private var lastAnnouncedAlternativePair: Pair<String, String>? = null
+    private val lastAlertTimestampMap = mutableMapOf<FocusVoiceAlertType, Long>()
 
     /**
      * The last recorded available DC slots baseline.
@@ -112,7 +122,12 @@ class FocusModeVoiceAlertPolicy(
     /**
      * Gets the last trigger timestamp for a specific [FocusVoiceAlert].
      */
-    fun getLastAlertTimestamp(alert: FocusVoiceAlert): Long? = lastAlertTimestampMap[alert]
+    fun getLastAlertTimestamp(alert: FocusVoiceAlert): Long? = lastAlertTimestampMap[alert.type]
+
+    /**
+     * Gets the last trigger timestamp for a specific [FocusVoiceAlertType].
+     */
+    fun getLastAlertTimestamp(type: FocusVoiceAlertType): Long? = lastAlertTimestampMap[type]
 
     /**
      * Evaluates a full [FocusModeState] snapshot.
@@ -125,7 +140,12 @@ class FocusModeVoiceAlertPolicy(
         val slotAlert = evaluate(currentState.availableDcSlots, timestamp)
         if (slotAlert != null) return slotAlert
 
-        val altAlert = evaluateAlternativeStation(currentState.availableDcSlots, currentState.alternativeStation, timestamp)
+        val altAlert = evaluateAlternativeStation(
+            targetSlots = currentState.availableDcSlots,
+            recommendation = currentState.alternativeStation,
+            timestamp = timestamp,
+            targetStationId = currentState.targetStation.id
+        )
         if (altAlert != null) return altAlert
 
         return evaluateProximity(currentState.distanceRemainingKm, timestamp)
@@ -141,7 +161,12 @@ class FocusModeVoiceAlertPolicy(
         }
         val results = mutableListOf<FocusVoiceAlert>()
         evaluate(currentState.availableDcSlots, timestamp)?.let { results.add(it) }
-        evaluateAlternativeStation(currentState.availableDcSlots, currentState.alternativeStation, timestamp)?.let { results.add(it) }
+        evaluateAlternativeStation(
+            targetSlots = currentState.availableDcSlots,
+            recommendation = currentState.alternativeStation,
+            timestamp = timestamp,
+            targetStationId = currentState.targetStation.id
+        )?.let { results.add(it) }
         evaluateProximity(currentState.distanceRemainingKm, timestamp)?.let { results.add(it) }
         return results
     }
@@ -189,35 +214,43 @@ class FocusModeVoiceAlertPolicy(
             return null
         }
 
-        val lastTime = lastAlertTimestampMap[candidate]
+        val lastTime = lastAlertTimestampMap[candidate.type]
         if (lastTime != null && (timestamp - lastTime) < debounceWindowMs) {
             // Suppressed by debouncing
             return null
         }
 
-        lastAlertTimestampMap[candidate] = timestamp
+        lastAlertTimestampMap[candidate.type] = timestamp
         return candidate
     }
 
     /**
      * Evaluates alternative station availability when target station is full.
+     * Emits at most once per `(targetStationId, recommendedStationId)` pair until reset.
      */
     fun evaluateAlternativeStation(
         targetSlots: Int,
         recommendation: AlternativeStationRecommendation?,
-        timestamp: Long = clock()
+        timestamp: Long = clock(),
+        targetStationId: String = ""
     ): FocusVoiceAlert? {
         if (isMuted) {
             return null
         }
 
         if (targetSlots == 0 && recommendation != null && recommendation.availableDcSlots > 0) {
+            val pair = targetStationId to recommendation.station.id
+            if (lastAnnouncedAlternativePair == pair) {
+                return null
+            }
+
             val candidate = FocusVoiceAlert.ALTERNATIVE_FOUND
-            val lastTime = lastAlertTimestampMap[candidate]
+            val lastTime = lastAlertTimestampMap[candidate.type]
             if (lastTime != null && (timestamp - lastTime) < debounceWindowMs) {
                 return null
             }
-            lastAlertTimestampMap[candidate] = timestamp
+            lastAnnouncedAlternativePair = pair
+            lastAlertTimestampMap[candidate.type] = timestamp
             return candidate.withText(
                 formatAlternativeFoundText(
                     stationName = recommendation.station.name,
@@ -248,12 +281,12 @@ class FocusModeVoiceAlertPolicy(
 
         if (!hasTriggeredProximityAlert && (prevDist == null || prevDist > PROXIMITY_THRESHOLD_KM) && distanceRemainingKm <= PROXIMITY_THRESHOLD_KM) {
             val candidate = FocusVoiceAlert.PROXIMITY_REMINDER
-            val lastTime = lastAlertTimestampMap[candidate]
+            val lastTime = lastAlertTimestampMap[candidate.type]
             if (lastTime != null && (timestamp - lastTime) < debounceWindowMs) {
                 return null
             }
             hasTriggeredProximityAlert = true
-            lastAlertTimestampMap[candidate] = timestamp
+            lastAlertTimestampMap[candidate.type] = timestamp
             return candidate.withText(formatProximityReminderText(distanceRemainingKm))
         }
 
@@ -267,6 +300,7 @@ class FocusModeVoiceAlertPolicy(
         previousAvailableDcSlots = newBaselineSlots
         previousDistanceRemainingKm = newDistanceKm
         hasTriggeredProximityAlert = false
+        lastAnnouncedAlternativePair = null
         lastAlertTimestampMap.clear()
     }
 }

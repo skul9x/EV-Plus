@@ -1,8 +1,10 @@
 package com.evcs.favorites.data.routing
 
 import android.content.Context
+import com.evcs.favorites.data.auth.KeystoreAesGcmStorage
 import com.evcs.favorites.data.auth.PlainSharedPrefsStorage
 import com.evcs.favorites.data.auth.SessionStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +32,8 @@ class RoutingPreferencesManager(
     private val storage: SessionStorage,
     private val okHttpClient: OkHttpClient = AppOkHttpClientProvider.getSharedClient().newBuilder().build(),
     private val baseUrl: String = GoogleRoutesClient.DEFAULT_BASE_URL,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val secureStorage: SessionStorage = storage
 ) {
     companion object {
         const val KEY_GOOGLE_API_KEY = "routing_google_api_key"
@@ -40,10 +43,13 @@ class RoutingPreferencesManager(
 
         /**
          * Factory helper for production Android application instantiation.
+         * Stores non-sensitive routing preferences in [PlainSharedPrefsStorage] and
+         * the BYOK Google API key in [KeystoreAesGcmStorage].
          */
         fun create(context: Context): RoutingPreferencesManager {
             return RoutingPreferencesManager(
-                storage = PlainSharedPrefsStorage.getInstance(context, "evcs_routing_prefs")
+                storage = PlainSharedPrefsStorage.getInstance(context, "evcs_routing_prefs"),
+                secureStorage = KeystoreAesGcmStorage.getInstance(context)
             )
         }
     }
@@ -64,7 +70,20 @@ class RoutingPreferencesManager(
      * if preferences have not been customized.
      */
     fun loadSettings(): RoutingSettings {
-        val apiKey = storage.getString(KEY_GOOGLE_API_KEY).orEmpty()
+        val secureApiKey = secureStorage.getString(KEY_GOOGLE_API_KEY)
+        val apiKey = if (!secureApiKey.isNullOrBlank()) {
+            if (secureStorage !== storage && storage.getString(KEY_GOOGLE_API_KEY) != null) {
+                storage.remove(KEY_GOOGLE_API_KEY)
+            }
+            secureApiKey
+        } else {
+            val legacyPlainKey = storage.getString(KEY_GOOGLE_API_KEY).orEmpty()
+            if (legacyPlainKey.isNotBlank() && secureStorage !== storage) {
+                secureStorage.putString(KEY_GOOGLE_API_KEY, legacyPlainKey)
+                storage.remove(KEY_GOOGLE_API_KEY)
+            }
+            legacyPlainKey
+        }
         val engineStr = storage.getString(KEY_PREFERRED_ENGINE)
         val engine = when {
             engineStr.isNullOrBlank() -> RoutingEngineMode.AUTO
@@ -91,7 +110,14 @@ class RoutingPreferencesManager(
      * Persists updated routing settings to secure storage and emits the new state to observers.
      */
     fun saveSettings(newSettings: RoutingSettings) {
-        storage.putString(KEY_GOOGLE_API_KEY, newSettings.googleApiKey)
+        if (newSettings.googleApiKey.isNotBlank()) {
+            secureStorage.putString(KEY_GOOGLE_API_KEY, newSettings.googleApiKey)
+        } else {
+            secureStorage.remove(KEY_GOOGLE_API_KEY)
+        }
+        if (secureStorage !== storage) {
+            storage.remove(KEY_GOOGLE_API_KEY)
+        }
         storage.putString(KEY_PREFERRED_ENGINE, newSettings.preferredEngine.name)
         storage.putString(KEY_AUTO_FALLBACK, newSettings.autoFallbackEnabled.toString())
         if (newSettings.customOsrmServerUrl != null) {
@@ -192,6 +218,7 @@ class RoutingPreferencesManager(
                 return@withContext Result.failure(RoutingApiException(statusCode, errorMessage))
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }

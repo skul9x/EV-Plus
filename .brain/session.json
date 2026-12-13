@@ -1,49 +1,58 @@
 {
-  "updated_at": "2026-12-13T16:25:00+07:00",
+  "updated_at": "2026-12-13T20:33:00+07:00",
   "working_on": {
-    "feature": "Authentic EVCS Station Names & High-Accuracy Multi-Tier Routing",
-    "task": "Phase 04: 5-Tier Routing Coordinator Upgrade, DI Wiring & CI Hygiene",
+    "feature": "Audit P0_CRITICAL & P1_HIGH Remediation",
+    "task": "Phase 06: Android 14 FGS, Android Auto Compliance & TTS Audio Focus (F-03, F-12, F-13)",
     "status": "completed",
     "files": [
-      "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
-      "app/src/main/java/com/evcs/favorites/data/routing/RoutingModels.kt",
-      "app/src/main/java/com/evcs/favorites/data/routing/RoutingPreferencesManager.kt",
-      "app/src/main/java/com/evcs/favorites/di/AppContainer.kt",
-      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
-      "app/src/test/java/com/evcs/favorites/RoutingPreferencesManagerTest.kt",
-      "app/src/test/java/com/evcs/favorites/data/routing/OsrmHaversineDefaultRoutingTest.kt",
-      "app/src/test/java/com/evcs/favorites/LiveStationNameFlowDiagnosticTest.kt",
-      "app/src/test/java/com/evcs/favorites/ui/components/SettingsModalRedesignTest.kt",
-      "app/src/test/java/com/evcs/favorites/ui/viewmodel/NearbyRoutingSettingsSyncTest.kt",
-      "app/src/test/java/com/evcs/favorites/AppNavigationAndNearbyIntegrationTest.kt",
-      "app/src/test/java/com/evcs/favorites/data/routing/MultiTierHereValhallaRoutingIntegrationTest.kt",
-      "plans/261213-1558-evcs-station-names-and-routing-accuracy/phase-04-multi-tier-routing-coordinator-upgrade-di-wiring-and-ci-hygiene.md",
-      "plans/261213-1558-evcs-station-names-and-routing-accuracy/plan.md"
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeForegroundService.kt",
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeRerouteTrampolineActivity.kt",
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeNotificationHelper.kt",
+      "app/src/main/AndroidManifest.xml",
+      "app/src/main/java/com/evcs/favorites/car/EvPlusCarSession.kt",
+      "app/src/main/java/com/evcs/favorites/car/StationDetailCarScreen.kt",
+      "app/src/main/java/com/evcs/favorites/car/CarStationFormatter.kt",
+      "app/src/main/java/com/evcs/favorites/car/MainCarScreen.kt",
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeVoiceAlertPolicy.kt",
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeTelemetryEngine.kt",
+      "app/src/main/java/com/evcs/favorites/focus/FocusModeTtsManager.kt",
+      "app/src/test/java/com/evcs/favorites/focus/Android14FgsCarAndTtsComplianceTest.kt",
+      "plans/261213-1825-audit-p0-p1-remediation/phase-06-android14-fgs-android-auto-compliance-and-tts-audio-focus.md"
     ],
     "blockers": [],
-    "notes": "MultiTierHereValhallaRoutingIntegrationTest passed (BUILD SUCCESSFUL). All 4 phases of 261213-1558-evcs-station-names-and-routing-accuracy are completed."
+    "notes": "Android14FgsCarAndTtsComplianceTest, all updated Phase 06 Car/Focus tests, and :app:lintRelease passed."
   },
   "pending_tasks": [],
   "recent_changes": [
     {
-      "timestamp": "2026-12-13T16:25:00+07:00",
-      "type": "feature",
-      "description": "Completed Phase 04: Upgraded MultiTierRoutingCoordinator to 5-tier cascade (Google BYOK -> Custom OSRM -> HERE Matrix v8 -> Valhalla -> OSRM -> Haversine) with HERE_ONLY/VALHALLA_ONLY support, migrated RoutingSettings/RoutingPreferencesManager default to RoutingEngineMode.AUTO, wired singleton coordinator via AppContainer and MainActivity into NearbyViewModel and FavoritesViewModel, aligned legacy default-mode tests, marked LiveStationNameFlowDiagnosticTest with @Ignore, and verified MultiTierHereValhallaRoutingIntegrationTest.",
+      "timestamp": "2026-12-13T20:33:00+07:00",
+      "type": "android14_fgs_car_and_tts_compliance",
+      "description": "Completed Phase 06 of 261213-1825-audit-p0-p1-remediation: hardened FocusModeForegroundService (DATA_SYNC SecurityException fallback, ACTION_REROUTE/invalid ACTION_START foreground promotion, stopService(), non-zombie ACTION_SET_MUTED), added exported=false FocusModeRerouteTrampolineActivity + BAL-safe PendingIntent.getActivity + ic_car_notification + evcs_focus_alert_channel, updated EvPlusCarSession stopService(), guarded StationDetailCarScreen FLAG_PRIMARY for API 4+, updated CarStationFormatter UNIT_METERS/UNIT_KILOMETERS_P1, filtered (0.0, 0.0) markers & added addOnCanceledListener in MainCarScreen, refactored FocusVoiceAlert to immutable data class with (targetStationId, recommendedStationId) one-shot deduplication & reset on updateTargetStation(), and hardened FocusModeTtsManager under ttsLock.",
       "files": [
-        "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
-        "app/src/main/java/com/evcs/favorites/data/routing/RoutingModels.kt",
-        "app/src/main/java/com/evcs/favorites/data/routing/RoutingPreferencesManager.kt",
-        "app/src/main/java/com/evcs/favorites/di/AppContainer.kt",
-        "app/src/main/java/com/evcs/favorites/MainActivity.kt",
-        "app/src/test/java/com/evcs/favorites/data/routing/MultiTierHereValhallaRoutingIntegrationTest.kt"
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeForegroundService.kt",
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeRerouteTrampolineActivity.kt",
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeNotificationHelper.kt",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/evcs/favorites/car/EvPlusCarSession.kt",
+        "app/src/main/java/com/evcs/favorites/car/StationDetailCarScreen.kt",
+        "app/src/main/java/com/evcs/favorites/car/CarStationFormatter.kt",
+        "app/src/main/java/com/evcs/favorites/car/MainCarScreen.kt",
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeVoiceAlertPolicy.kt",
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeTelemetryEngine.kt",
+        "app/src/main/java/com/evcs/favorites/focus/FocusModeTtsManager.kt",
+        "app/src/test/java/com/evcs/favorites/focus/Android14FgsCarAndTtsComplianceTest.kt"
       ]
     }
   ],
   "errors_encountered": [],
   "decisions_made": [
     {
-      "decision": "Route customOsrmServerUrl immediately after optional Google BYOK in AUTO, and pass customBaseUrl = null in Tier 4 public OSRM fallback",
-      "reason": "Honors explicit user custom OSRM servers while preventing Tier 4 from hitting a failed custom server twice when autoFallbackEnabled is true"
+      "decision": "Keep FocusVoiceAlert as an immutable data class with companion constants and FocusVoiceAlertType enum",
+      "reason": "Eliminates global mutable customText race conditions while preserving FocusVoiceAlert.STATION_FULL/ALTERNATIVE_FOUND/PROXIMITY_REMINDER call sites"
+    },
+    {
+      "decision": "Guard AudioAttributes.Builder() in FocusModeTtsManager.initAudioFocusRequest() with SDK_INT >= LOLLIPOP and try/catch",
+      "reason": "Prevents NPE in JVM unit tests where isReturnDefaultValues=true causes Builder.setUsage() to return null when SDK_INT == 0"
     }
   ]
 }

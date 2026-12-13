@@ -147,12 +147,46 @@ class NearbyViewModelSmartFilterTest {
     private fun createViewModel(
         prefs: SmartFilterPreferences = smartFilterPreferences
     ): NearbyViewModel {
+        val fakeHereClient = object : com.evcs.favorites.data.network.here.HereEvApiClient() {
+            override suspend fun fetchNearbyAvailableAcStations(
+                latitude: Double,
+                longitude: Double,
+                radiusMeters: Int,
+                maxLimit: Int,
+                nameResolver: com.evcs.favorites.focus.EvcsStationNameResolver?
+            ): Result<List<Station>> {
+                val acStations = fakeRepository.nearbyResult.getOrDefault(emptyList()).filter { st ->
+                    !st.depotStatus.equals("Maintaining", ignoreCase = true) &&
+                        !st.depotStatus.equals("OutOfService", ignoreCase = true) &&
+                        st.powers.any { p -> (p.typeWatts in 11_000L..22_000L && p.typeWatts != 20_000L) && p.availablePlugs > 0 }
+                }
+                return Result.success(acStations.take(maxLimit))
+            }
+        }
+        val fakeRoutingCoordinator = object : MultiTierRoutingCoordinator(ioDispatcher = testDispatcher) {
+            override suspend fun calculateRoutes(
+                originLat: Double,
+                originLng: Double,
+                destinations: List<com.evcs.favorites.data.routing.RoutingDestination>,
+                settings: com.evcs.favorites.data.routing.RoutingSettings
+            ): Map<String, com.evcs.favorites.data.routing.DrivingMetrics> {
+                return destinations.associate { d ->
+                    d.id to com.evcs.favorites.data.routing.DrivingMetrics(
+                        distanceMeters = 1500L,
+                        durationSeconds = 180L,
+                        trafficCondition = com.evcs.favorites.data.routing.TrafficCondition.FREE_FLOW,
+                        engineUsed = com.evcs.favorites.data.routing.RoutingEngineType.OSRM
+                    )
+                }
+            }
+        }
         return NearbyViewModel(
             repository = fakeRepository,
             sessionManager = sessionManager,
             locationService = fakeLocationService,
             smartFilterPreferences = prefs,
-            routingCoordinator = MultiTierRoutingCoordinator(),
+            routingCoordinator = fakeRoutingCoordinator,
+            hereEvApiClient = fakeHereClient,
             dispatcher = testDispatcher,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher
@@ -572,7 +606,20 @@ class NearbyViewModelSmartFilterTest {
         viewModel.saveAndApplyCustomFilter(acCustomConfig)
         advanceUntilIdle()
         assertEquals(
-            "Tìm thấy 2 trạm theo bộ lọc tùy chỉnh",
+            "Tìm thấy 2 trạm có cổng AC khả dụng",
+            viewModel.uiState.value.filterSummaryPillText
+        )
+
+        // 6. Custom mode (non-AC custom range -> 1 station)
+        val customDcConfig = CustomFilterConfig(
+            mode = CustomFilterMode.CUSTOM_RANGE,
+            minKw = 60,
+            maxKw = 60
+        )
+        viewModel.saveAndApplyCustomFilter(customDcConfig)
+        advanceUntilIdle()
+        assertEquals(
+            "Tìm thấy 1 trạm theo bộ lọc tùy chỉnh",
             viewModel.uiState.value.filterSummaryPillText
         )
     }

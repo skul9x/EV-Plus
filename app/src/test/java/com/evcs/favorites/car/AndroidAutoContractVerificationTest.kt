@@ -16,6 +16,12 @@ import com.evcs.favorites.focus.FocusModeForegroundService
 import com.evcs.favorites.focus.FocusModeVoiceAlertPolicy
 import com.evcs.favorites.focus.FocusServiceIntentSpec
 import com.evcs.favorites.focus.FocusVoiceAlert
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,8 +47,10 @@ class AndroidAutoContractVerificationTest {
 
     private lateinit var testCarContext: CarContext
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Before
     fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         ArchTaskExecutor.getInstance().setDelegate(object : TaskExecutor() {
             override fun executeOnDiskIO(runnable: Runnable) = runnable.run()
             override fun postToMainThread(runnable: Runnable) = runnable.run()
@@ -62,11 +70,13 @@ class AndroidAutoContractVerificationTest {
         CarFocusModeBridge.resetTestStarter()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @After
     fun tearDown() {
         ArchTaskExecutor.getInstance().setDelegate(null)
         CarNavigationDispatcher.resetTestLaunchers()
         CarFocusModeBridge.resetTestStarter()
+        Dispatchers.resetMain()
     }
 
     private fun findProjectRoot(): File {
@@ -246,6 +256,9 @@ class AndroidAutoContractVerificationTest {
         val session = EvPlusCarSession()
         val rootScreen = session.onCreateScreen(Intent())
         assertTrue("Session must create MainCarScreen as root screen", rootScreen is MainCarScreen)
+        kotlinx.coroutines.runBlocking {
+            (rootScreen as? MainCarScreen)?.getRefreshJob()?.cancelAndJoin()
+        }
 
         // Step 2: MainCarScreen provides PlaceListMapTemplate
         val station = createSampleStation()
@@ -380,7 +393,7 @@ class AndroidAutoContractVerificationTest {
         // Transition 1: Target station drops from 4 available to 0 available -> triggers STATION_FULL
         val alertOnFull = policy.evaluate(currentAvailableSlots = 0)
         assertNotNull(alertOnFull)
-        assertEquals(FocusVoiceAlert.STATION_FULL, alertOnFull)
+        assertEquals(FocusVoiceAlert.STATION_FULL.type, alertOnFull?.type)
         assertEquals(FocusModeVoiceAlertPolicy.ALERT_TEXT_STATION_FULL, alertOnFull?.text)
 
         // Advance past debounce window (25 seconds)
@@ -389,7 +402,7 @@ class AndroidAutoContractVerificationTest {
         // Transition 2: Proximity drops below 2.0 km -> triggers PROXIMITY_REMINDER
         val alertOnProximity = policy.evaluateProximity(distanceRemainingKm = 1.9)
         assertNotNull(alertOnProximity)
-        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER, alertOnProximity)
+        assertEquals(FocusVoiceAlert.PROXIMITY_REMINDER.type, alertOnProximity?.type)
 
         // Vietnamese alternative station text verification
         val recommendationText = FocusModeVoiceAlertPolicy.formatAlternativeFoundText(

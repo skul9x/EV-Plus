@@ -148,11 +148,23 @@ class FavoritesViewModelTest {
     }
 
     private fun createViewModel(customAuthEngine: AuthEngine = authEngine): FavoritesViewModel {
+        val telemetryDataSource = com.evcs.favorites.data.telemetry.EvcsTelemetryDataSource(
+            sessionManager = sessionManager,
+            client = okHttpClient,
+            baseUrl = baseUrl,
+            socketBaseUrl = baseUrl,
+            ioDispatcher = testDispatcher
+        )
+        val telemetryRepository = com.evcs.favorites.data.repository.EvcsTelemetryRepository(
+            dataSource = telemetryDataSource,
+            ioDispatcher = testDispatcher
+        )
         return FavoritesViewModel(
             repository = repository,
             authEngine = customAuthEngine,
             locationService = null,
             dispatcher = testDispatcher,
+            telemetryRepository = telemetryRepository,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher
         )
@@ -219,7 +231,7 @@ class FavoritesViewModelTest {
         assertFalse(successState.isRefreshing)
 
         val enriched = successState.stations.first { it.id == "C.BNI0012" }
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ", enriched.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", enriched.name)
         assertEquals(21.1452, enriched.latitude, 0.001)
         assertEquals(3, enriched.totalAvailablePlugs)
         assertEquals(6, enriched.totalPlugs)
@@ -241,6 +253,7 @@ class FavoritesViewModelTest {
             client = okHttpClient,
             baseUrl = baseUrl
         )
+        assertTrue(authWithSession.checkLoggedInAsync(testDispatcher))
         assertTrue(authWithSession.isLoggedIn.value)
 
         // Mock responses for auto-fetch

@@ -138,42 +138,46 @@ class FocusModeEvcsPollingTest {
 
         // Start polling coroutine
         engine.start()
-        assertTrue(engine.isRunning)
+        try {
+            assertTrue(engine.isRunning)
 
-        // First poll happens immediately on coroutine launch
-        testScheduler.runCurrent()
-        assertEquals(1, pollCounter)
-        assertEquals(listOf("FAST", "SUPER_FAST"), capturedWattageTypes)
+            // First poll happens immediately on coroutine launch
+            testScheduler.runCurrent()
+            assertEquals(1, pollCounter)
+            assertEquals(listOf("FAST", "SUPER_FAST"), capturedWattageTypes)
 
-        // After 9,999ms, the interval has not elapsed yet -> still 1 poll
-        testScheduler.advanceTimeBy(9_999L)
-        testScheduler.runCurrent()
-        assertEquals(1, pollCounter)
+            // After 9,999ms, the interval has not elapsed yet -> still 1 poll
+            testScheduler.advanceTimeBy(9_999L)
+            testScheduler.runCurrent()
+            assertEquals(1, pollCounter)
 
-        // At exactly 10,000ms -> second poll triggered
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
-        assertEquals(2, pollCounter)
+            // At exactly 10,000ms -> second poll triggered
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertEquals(2, pollCounter)
 
-        // At 20,000ms -> third poll triggered
-        testScheduler.advanceTimeBy(10_000L)
-        testScheduler.runCurrent()
-        assertEquals(3, pollCounter)
+            // At 20,000ms -> third poll triggered
+            testScheduler.advanceTimeBy(10_000L)
+            testScheduler.runCurrent()
+            assertEquals(3, pollCounter)
 
-        // Change distance remaining to near distance (e.g. 0.8km)
-        engine.updateDriverLocation(station.latitude + 0.005, station.longitude)
-        testScheduler.advanceTimeBy(10_000L)
-        testScheduler.runCurrent()
-        assertEquals(4, pollCounter)
+            // Change distance remaining to near distance (e.g. 0.8km)
+            engine.updateDriverLocation(station.latitude + 0.005, station.longitude)
+            testScheduler.advanceTimeBy(10_000L)
+            testScheduler.runCurrent()
+            assertEquals(4, pollCounter)
 
-        // Stop polling cleanly
-        engine.stop()
-        assertFalse(engine.isRunning)
+            // Stop polling cleanly
+            engine.stop()
+            assertFalse(engine.isRunning)
 
-        // Advancing time further produces no more polls
-        testScheduler.advanceTimeBy(30_000L)
-        testScheduler.runCurrent()
-        assertEquals(4, pollCounter)
+            // Advancing time further produces no more polls
+            testScheduler.advanceTimeBy(30_000L)
+            testScheduler.runCurrent()
+            assertEquals(4, pollCounter)
+        } finally {
+            engine.stop()
+        }
     }
 
     // =========================================================================

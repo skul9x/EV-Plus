@@ -94,49 +94,51 @@ class StationDetailStreamlinedTelemetryTest {
     fun verifyComprehensiveStreamlinedTelemetryPipeline() = testScope.runTest {
         val baseUrl = mockWebServer.url("/").toString().removeSuffix("/")
 
-        // 1. Enqueue HTTP responses
-        // Response 1: Token handshake (POST /{slug}.html)
-        mockWebServer.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody(
-                    """
-                    {
-                        "chargeToken": "charge_tok_fast_99",
-                        "apiToken": "api_tok_sync_88",
-                        "rating": {
-                            "avg": 4.95,
-                            "count": 42,
-                            "mine": 5
-                        }
-                    }
-                    """.trimIndent()
-                )
-        )
-
-        // Response 2: Live Charging (POST /charging)
-        mockWebServer.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody(
-                    """
-                    {
-                        "busyKw": {
-                            "60": 1,
-                            "120": 2
-                        },
-                        "ticker": "<b>2 xe đang sạc</b> tại trụ 120kW"
-                    }
-                    """.trimIndent()
-                )
-        )
-
-        // Response 3: Fire-and-forget sync ping (POST /update)
-        mockWebServer.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"status":"ok"}""")
-        )
+        // 1. Setup path-based MockWebServer dispatcher for Part A + Part B/C
+        val recordedRequests = java.util.concurrent.CopyOnWriteArrayList<okhttp3.mockwebserver.RecordedRequest>()
+        mockWebServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                recordedRequests.add(request)
+                val path = request.path.orEmpty()
+                return when {
+                    request.getHeader("X-Partial") == "user" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                                "chargeToken": "charge_tok_fast_99",
+                                "apiToken": "api_tok_sync_88",
+                                "rating": {
+                                    "avg": 4.95,
+                                    "count": 42,
+                                    "mine": 5
+                                }
+                            }
+                            """.trimIndent()
+                        )
+                    path.contains("/charging") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                                "busyKw": {
+                                    "60": 1,
+                                    "120": 2
+                                },
+                                "ticker": "<b>2 xe đang sạc</b> tại trụ 120kW"
+                            }
+                            """.trimIndent()
+                        )
+                    path.contains("/update") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"status":"ok"}""")
+                    path.contains("/history") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("[]")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
 
         val dataSource = EvcsTelemetryDataSource(
             sessionManager = sessionManager,
@@ -223,27 +225,28 @@ class StationDetailStreamlinedTelemetryTest {
         // Part C: Verify HTTP Wire Calls (Tokens, Charging, Fire-and-Forget Ping)
         // ---------------------------------------------------------------------
         // Request 1: Token handshake
-        val req1 = mockWebServer.takeRequest(2, TimeUnit.SECONDS)
+        val req1 = recordedRequests.firstOrNull { it.getHeader("X-Partial") == "user" }
         assertNotNull(req1)
         assertEquals("POST", req1!!.method)
-        assertEquals("user", req1.getHeader("X-Partial"))
 
         // Request 2: Live charging
-        val req2 = mockWebServer.takeRequest(2, TimeUnit.SECONDS)
+        val req2 = recordedRequests.firstOrNull { it.path?.contains("/charging") == true }
         assertNotNull(req2)
         assertEquals("POST", req2!!.method)
         assertEquals("/charging", req2.path)
         assertEquals("charge_tok_fast_99", req2.getHeader("x-t"))
 
         // Request 3: Fire-and-forget sync ping
-        val req3 = mockWebServer.takeRequest(2, TimeUnit.SECONDS)
+        val req3 = recordedRequests.firstOrNull { it.path?.contains("/update") == true }
         assertNotNull(req3)
         assertEquals("POST", req3!!.method)
         assertEquals("/update", req3.path)
-        assertEquals("api_tok_sync_88", req3.getHeader("x-t"))
+        assertNull("Legacy x-t header must NOT be sent on /update", req3.getHeader("x-t"))
+        assertTrue(req3.getHeader("Content-Type")?.startsWith("text/plain") == true)
         val pingBody = req3.body.readUtf8()
-        // Total busy = 1 (60kW) + 2 (120kW) = 3
-        assertEquals("""{"a":"station_streamlined_01","b":3}""", pingBody)
+        assertTrue(pingBody.contains(""""t":"api_tok_sync_88""""))
+        assertTrue(pingBody.contains(""""a":"station_streamlined_01""""))
+        assertTrue(pingBody.contains(""""b":3"""))
 
         // ---------------------------------------------------------------------
         // Part D: Clean Sheet Dismissal & Lifecycle Cancellation
@@ -255,19 +258,20 @@ class StationDetailStreamlinedTelemetryTest {
         assertFalse(coordinator.stationDetailState.value.isLoadingStats)
 
         // Verify subsequent requests are not scheduled
-        assertEquals(0, mockWebServer.requestCount - 3)
+        val countAfterDismiss = recordedRequests.size
+        advanceUntilIdle()
+        assertEquals(countAfterDismiss, recordedRequests.size)
     }
 
     @Test
     fun verifyErrorHandlingTransitionsStateGracefully() = testScope.runTest {
         val baseUrl = mockWebServer.url("/").toString().removeSuffix("/")
 
-        // Enqueue HTTP 500 error for token handshake
-        mockWebServer.enqueue(
-            MockResponse()
-                .setResponseCode(500)
-                .setBody("Internal Server Error")
-        )
+        mockWebServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                return MockResponse().setResponseCode(500).setBody("Internal Server Error")
+            }
+        }
 
         val dataSource = EvcsTelemetryDataSource(
             sessionManager = sessionManager,

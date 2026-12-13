@@ -1,14 +1,17 @@
 package com.evcs.favorites.data.telemetry
 
 import com.evcs.favorites.data.api.EvcsApiClient
+import com.evcs.favorites.data.api.RateLimitException
 import com.evcs.favorites.data.auth.SessionManager
 import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
+import com.evcs.favorites.data.network.EvcsHostScopedCookieJar
 import com.evcs.favorites.domain.Station24hHistoryData
 import com.evcs.favorites.domain.StationAccessTokens
 import com.evcs.favorites.domain.StationTelemetry
 import com.evcs.favorites.domain.StationTelemetryParser
 import com.evcs.favorites.util.BoundedLruCache
+import com.evcs.favorites.util.RetryAfterParser
 import com.evcs.favorites.util.StationUrlBuilder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +44,22 @@ open class EvcsTelemetryDataSource(
 
     private val stationRefererCache = BoundedLruCache<String, String>(maxEntries = 128)
 
+    private val effectiveClient: OkHttpClient = client.newBuilder()
+        .cookieJar(EvcsHostScopedCookieJar(sessionManager) { baseUrl.toHttpUrlOrNull()?.host })
+        .followRedirects(false)
+        .build()
+
+    private fun throwIfRateLimited(response: okhttp3.Response, context: String) {
+        if (response.code == 429) {
+            val body = response.body?.string().orEmpty()
+            val retryAfter = RetryAfterParser.parseRetryAfter(response.header("Retry-After"), body)
+            throw RateLimitException(
+                retryAfterSeconds = retryAfter,
+                message = "$context rate limited: HTTP 429 (Retry-After: ${retryAfter}s)"
+            )
+        }
+    }
+
     /**
      * Step 1: Fetches ephemeral access tokens (`chargeToken`, `apiToken`, `rating`)
      * from `POST /{station-slug}.html` with header `X-Partial: user`.
@@ -57,20 +76,12 @@ open class EvcsTelemetryDataSource(
                 .addHeader("Origin", baseUrl)
                 .addHeader("Referer", url)
 
-            val cookieHeader = sessionManager.getCookieHeader()
-            if (cookieHeader.isNotBlank()) {
-                requestBuilder.addHeader("Cookie", cookieHeader)
-            }
-
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
+                throwIfRateLimited(response, "Station tokens")
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to fetch station tokens: HTTP ${response.code}")
                     )
-                }
-
-                for (cookie in response.headers("Set-Cookie")) {
-                    sessionManager.saveFromSetCookieHeader(cookie)
                 }
 
                 val body = response.body?.string().orEmpty()
@@ -117,20 +128,12 @@ open class EvcsTelemetryDataSource(
                 .addHeader("Origin", baseUrl)
                 .addHeader("Referer", effectiveReferer)
 
-            val cookieHeader = sessionManager.getCookieHeader()
-            if (cookieHeader.isNotBlank()) {
-                requestBuilder.addHeader("Cookie", cookieHeader)
-            }
-
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
+                throwIfRateLimited(response, "Live charging")
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to fetch live charging: HTTP ${response.code}")
                     )
-                }
-
-                for (cookie in response.headers("Set-Cookie")) {
-                    sessionManager.saveFromSetCookieHeader(cookie)
                 }
 
                 val body = response.body?.string().orEmpty()
@@ -178,7 +181,8 @@ open class EvcsTelemetryDataSource(
                 .addHeader("Referer", "$baseUrl/")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            effectiveClient.newCall(request).execute().use { response ->
+                throwIfRateLimited(response, "Telemetry update")
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} from telemetry update")
                 }
@@ -211,7 +215,8 @@ open class EvcsTelemetryDataSource(
                 .addHeader("Referer", "$baseUrl/")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            effectiveClient.newCall(request).execute().use { response ->
+                throwIfRateLimited(response, "Batch telemetry update")
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} from batch telemetry update")
                 }
@@ -238,7 +243,8 @@ open class EvcsTelemetryDataSource(
                 .addHeader("Referer", "$baseUrl/")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            effectiveClient.newCall(request).execute().use { response ->
+                throwIfRateLimited(response, "24h history")
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to fetch 24h history: HTTP ${response.code}")
@@ -281,7 +287,8 @@ open class EvcsTelemetryDataSource(
                 requestBuilder.url("$baseHistoryUrl?f=c&sid=$stationId&t=$apiToken")
             }
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
+                throwIfRateLimited(response, "24h history")
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         IOException("Failed to fetch 24h history: HTTP ${response.code}")

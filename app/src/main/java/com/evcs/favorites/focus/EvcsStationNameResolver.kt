@@ -429,6 +429,7 @@ open class EvcsStationNameResolver(
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             // Graceful resilience: retain existing name without crashing
         }
 

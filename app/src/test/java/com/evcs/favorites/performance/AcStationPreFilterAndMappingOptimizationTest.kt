@@ -373,7 +373,7 @@ class AcStationPreFilterAndMappingOptimizationTest {
         assertEquals(expectedDirectMapping.totalPlugs, firstStation.totalPlugs)
         assertEquals(4, firstStation.totalPlugs) // 3 total (11kW) + 1 total (22kW)
         assertEquals(expectedDirectMapping.summary, firstStation.summary)
-        assertEquals("Trống 3/4 cổng sạc", firstStation.summary)
+        assertEquals("24/7", firstStation.summary)
         assertEquals("Normal", firstStation.depotStatus)
 
         // Verify power tiers breakdown

@@ -59,6 +59,7 @@ import com.evcs.favorites.ui.theme.DarkCardBackground
 import com.evcs.favorites.ui.theme.EmeraldContainerDark
 import com.evcs.favorites.ui.theme.EmeraldPrimary
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -69,6 +70,8 @@ class AutoSaveFeedbackState {
     var isVisible by mutableStateOf(false)
         private set
 
+    private var activeJob: Job? = null
+
     suspend fun show(durationMs: Long = 1800L) {
         isVisible = true
         delay(durationMs)
@@ -76,7 +79,8 @@ class AutoSaveFeedbackState {
     }
 
     fun trigger(scope: CoroutineScope, durationMs: Long = 1800L) {
-        scope.launch {
+        activeJob?.cancel()
+        activeJob = scope.launch {
             show(durationMs)
         }
     }

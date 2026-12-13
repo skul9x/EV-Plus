@@ -214,6 +214,9 @@ class CarScreenContractAndTemplateSafetyTest {
     fun testStationDetailCarScreenPrimaryActionHasFlagPrimaryAndValidPane() {
         var navigatedStation: Station? = null
         val station = createSampleStation()
+        testCarContext.updateHandshakeInfo(
+            androidx.car.app.HandshakeInfo("com.google.android.projection.gearhead", 4)
+        )
 
         val detailScreen = StationDetailCarScreen(
             carContext = testCarContext,

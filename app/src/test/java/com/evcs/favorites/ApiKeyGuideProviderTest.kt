@@ -80,7 +80,7 @@ class ApiKeyGuideProviderTest {
             step4.instructions.contains("403") && step4.instructions.contains("SHA-1")
         )
         assertEquals("Step 4 copyable value must be package name", ApiKeyGuideProvider.PACKAGE_NAME, step4.copyableValue)
-        assertEquals("Step 4 copyable value must match com.evcs.favorites", "com.evcs.favorites", step4.copyableValue)
+        assertEquals("Step 4 copyable value must match com.evplus.app", "com.evplus.app", step4.copyableValue)
 
         // Step 5 validation
         val step5 = steps[4]
@@ -190,7 +190,7 @@ class ApiKeyGuideProviderTest {
 
     @Test
     fun testConstants_validPackageAndGoogleCloudUrls() {
-        assertEquals("Package name must match com.evcs.favorites", "com.evcs.favorites", ApiKeyGuideProvider.PACKAGE_NAME)
+        assertEquals("Package name must match com.evplus.app", "com.evplus.app", ApiKeyGuideProvider.PACKAGE_NAME)
         assertTrue("URL_CONSOLE_HOME must be HTTPS", ApiKeyGuideProvider.URL_CONSOLE_HOME.startsWith("https://console.cloud.google.com"))
         assertTrue("URL_BILLING must point to billing", ApiKeyGuideProvider.URL_BILLING == "https://console.cloud.google.com/billing")
         assertTrue("URL_ROUTES_API_LIBRARY must point to routes library", ApiKeyGuideProvider.URL_ROUTES_API_LIBRARY == "https://console.cloud.google.com/apis/library/routes.googleapis.com")

@@ -319,7 +319,7 @@ class FocusModeFloatingHeaderMarqueeTest {
 
         // Ensure backward compatibility contract: distanceText is preserved for notifications
         assertEquals("3.2 km", viewState.distanceText)
-        assertEquals("VinFast Thảo Điền Mega Mall - Trạm Sạc Siêu Nhanh", viewState.stationName)
+        assertEquals("Thảo Điền Mega Mall - Trạm Sạc Siêu Nhanh", viewState.stationName)
         assertEquals(FocusBadgeColor.GREEN, viewState.badgeColorToken)
     }
 }

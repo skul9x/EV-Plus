@@ -28,6 +28,7 @@ import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.ui.state.FavoritesUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,7 +109,9 @@ class FavoritesViewModel(
      */
     val routingSettings: StateFlow<RoutingSettings> = prefsManager.settings
 
+    @Volatile
     private var currentCoordinates: Pair<Double, Double>? = null
+    @Volatile
     private var lastProcessedCoordinates: Pair<Double, Double>? = null
 
     /**
@@ -152,6 +155,7 @@ class FavoritesViewModel(
     val isOtpVerificationInFlight: Boolean
         get() = isVerifyingOtp.get()
 
+    private val toggleLock = Any()
     private val _togglingStationIds = MutableStateFlow<Set<String>>(emptySet())
     val togglingStationIds: StateFlow<Set<String>> = _togglingStationIds.asStateFlow()
 
@@ -171,7 +175,7 @@ class FavoritesViewModel(
                 if (loggedIn) {
                     doFetchFavorites()
                 } else {
-                    _uiState.value = FavoritesUiState.LoggedOut
+                    _uiState.update { FavoritesUiState.LoggedOut }
                 }
             }
         }
@@ -306,15 +310,15 @@ class FavoritesViewModel(
     fun requestOtp(emailAddress: String): Job {
         val trimmedEmail = emailAddress.trim()
         pendingEmail = trimmedEmail
-        _uiState.value = FavoritesUiState.RequestingOtp
+        _uiState.update { FavoritesUiState.RequestingOtp }
 
         return viewModelScope.launch(dispatcher) {
             val result = authEngine.sendOtp(trimmedEmail)
             if (result.isSuccess) {
-                _uiState.value = FavoritesUiState.RequestingOtp
+                _uiState.update { FavoritesUiState.RequestingOtp }
             } else {
                 val errorMsg = result.exceptionOrNull()?.message ?: "Gửi mã OTP thất bại"
-                _uiState.value = FavoritesUiState.Error(errorMsg)
+                _uiState.update { FavoritesUiState.Error(errorMsg) }
             }
         }
     }
@@ -333,7 +337,7 @@ class FavoritesViewModel(
         val targetEmail = explicitEmail?.trim()?.ifBlank { null }
             ?: pendingEmail.ifBlank { authEngine.sessionManager.userEmail.orEmpty() }
 
-        _uiState.value = FavoritesUiState.VerifyingOtp
+        _uiState.update { FavoritesUiState.VerifyingOtp }
 
         return viewModelScope.launch(dispatcher) {
             try {
@@ -342,7 +346,7 @@ class FavoritesViewModel(
                     fetchFavorites().join()
                 } else {
                     val errorMsg = result.exceptionOrNull()?.message ?: "Xác thực mã OTP không thành công"
-                    _uiState.value = FavoritesUiState.Error(errorMsg)
+                    _uiState.update { FavoritesUiState.Error(errorMsg) }
                 }
             } finally {
                 isVerifyingOtp.set(false)
@@ -354,7 +358,7 @@ class FavoritesViewModel(
      * Core favorites fetching and station distance sorting logic.
      */
     suspend fun doFetchFavorites() {
-        _uiState.value = FavoritesUiState.Loading
+        _uiState.update { FavoritesUiState.Loading }
         try {
             val coords = locationService?.latestCoordinates ?: currentCoordinates
             val userLat = coords?.first
@@ -376,10 +380,12 @@ class FavoritesViewModel(
                     stations
                 }
 
-                _uiState.value = FavoritesUiState.Success(
-                    stations = step1Stations,
-                    selectedStationForDetail = _selectedStationForDetail.value
-                )
+                _uiState.update {
+                    FavoritesUiState.Success(
+                        stations = step1Stations,
+                        selectedStationForDetail = _selectedStationForDetail.value
+                    )
+                }
 
                 // Trigger on-demand live telemetry enrichment
                 enrichFavoritesWithTelemetry(step1Stations)
@@ -395,10 +401,11 @@ class FavoritesViewModel(
                 }
             } else {
                 val errorMsg = result.exceptionOrNull()?.message ?: "Không thể tải danh sách trạm sạc yêu thích"
-                _uiState.value = FavoritesUiState.Error(errorMsg)
+                _uiState.update { FavoritesUiState.Error(errorMsg) }
             }
         } catch (e: Exception) {
-            _uiState.value = FavoritesUiState.Error(e.message ?: "Đã xảy ra lỗi không mong muốn")
+            if (e is CancellationException) throw e
+            _uiState.update { FavoritesUiState.Error(e.message ?: "Đã xảy ra lỗi không mong muốn") }
         }
     }
 
@@ -412,7 +419,7 @@ class FavoritesViewModel(
     fun fetchFavorites(): Job {
         favoritesLoadJob?.cancel()
         routingJob?.cancel()
-        _uiState.value = FavoritesUiState.Loading
+        _uiState.update { FavoritesUiState.Loading }
         val job = viewModelScope.launch(dispatcher) {
             doFetchFavorites()
         }
@@ -425,11 +432,12 @@ class FavoritesViewModel(
      * Invalidates in-memory routing cache and re-queries coordinator.
      */
     fun refresh(): Job {
-        val currentState = _uiState.value
-        if (currentState is FavoritesUiState.Success) {
-            _uiState.value = currentState.copy(isRefreshing = true)
-        } else {
-            _uiState.value = FavoritesUiState.Loading
+        _uiState.update { currentState ->
+            if (currentState is FavoritesUiState.Success) {
+                currentState.copy(isRefreshing = true)
+            } else {
+                FavoritesUiState.Loading
+            }
         }
 
         invalidateRoutingCache()
@@ -458,11 +466,13 @@ class FavoritesViewModel(
                         stations
                     }
 
-                    _uiState.value = FavoritesUiState.Success(
-                        stations = step1Stations,
-                        isRefreshing = false,
-                        selectedStationForDetail = _selectedStationForDetail.value
-                    )
+                    _uiState.update {
+                        FavoritesUiState.Success(
+                            stations = step1Stations,
+                            isRefreshing = false,
+                            selectedStationForDetail = _selectedStationForDetail.value
+                        )
+                    }
 
                     // Trigger on-demand live telemetry enrichment bypassing TTL on explicit refresh
                     enrichFavoritesWithTelemetry(step1Stations, forceRefresh = true)
@@ -477,10 +487,11 @@ class FavoritesViewModel(
                     }
                 } else {
                     val errorMsg = result.exceptionOrNull()?.message ?: "Không thể làm mới danh sách trạm"
-                    _uiState.value = FavoritesUiState.Error(errorMsg)
+                    _uiState.update { FavoritesUiState.Error(errorMsg) }
                 }
             } catch (e: Exception) {
-                _uiState.value = FavoritesUiState.Error(e.message ?: "Lỗi làm mới dữ liệu")
+                if (e is CancellationException) throw e
+                _uiState.update { FavoritesUiState.Error(e.message ?: "Lỗi làm mới dữ liệu") }
             }
         }
         favoritesLoadJob = job
@@ -653,14 +664,26 @@ class FavoritesViewModel(
 
             if (displaced) {
                 routingJob?.cancel()
-                val step1Stations = DistanceCalculator.sortByDistance(currentState.stations, latitude, longitude)
-                _uiState.value = currentState.copy(stations = step1Stations)
-                return executeRoutingPipeline(
-                    stations = step1Stations,
-                    userLat = latitude,
-                    userLon = longitude,
-                    forceRefresh = true
-                )
+                val job = viewModelScope.launch(dispatcher) {
+                    val step1Stations = withContext(defaultDispatcher) {
+                        DistanceCalculator.sortByDistance(currentState.stations, latitude, longitude)
+                    }
+                    _uiState.update { state ->
+                        if (state is FavoritesUiState.Success) {
+                            state.copy(stations = step1Stations)
+                        } else {
+                            state
+                        }
+                    }
+                    executeRoutingPipeline(
+                        stations = step1Stations,
+                        userLat = latitude,
+                        userLon = longitude,
+                        forceRefresh = true
+                    ).join()
+                }
+                routingJob = job
+                return job
             } else {
                 return executeRoutingPipeline(
                     stations = currentState.stations,
@@ -685,9 +708,12 @@ class FavoritesViewModel(
      */
     fun selectStationForDetail(station: Station) {
         _selectedStationForDetail.value = station
-        val current = _uiState.value
-        if (current is FavoritesUiState.Success) {
-            _uiState.value = current.copy(selectedStationForDetail = station)
+        _uiState.update { current ->
+            if (current is FavoritesUiState.Success) {
+                current.copy(selectedStationForDetail = station)
+            } else {
+                current
+            }
         }
         stationDetailCoordinator.selectStationForDetail(station)
     }
@@ -704,9 +730,12 @@ class FavoritesViewModel(
      */
     fun dismissStationDetail() {
         _selectedStationForDetail.value = null
-        val current = _uiState.value
-        if (current is FavoritesUiState.Success) {
-            _uiState.value = current.copy(selectedStationForDetail = null)
+        _uiState.update { current ->
+            if (current is FavoritesUiState.Success) {
+                current.copy(selectedStationForDetail = null)
+            } else {
+                current
+            }
         }
         stationDetailCoordinator.dismissStationDetail()
     }
@@ -721,14 +750,15 @@ class FavoritesViewModel(
      * Restores the station and detail selection if the repository operation fails and rolls back.
      */
     fun removeFavorite(stationId: String): Job {
-        if (_togglingStationIds.value.contains(stationId)) {
-            return removeJobs[stationId] ?: Job().apply { complete() }
+        synchronized(toggleLock) {
+            if (_togglingStationIds.value.contains(stationId)) {
+                return removeJobs[stationId] ?: Job().apply { complete() }
+            }
+            _togglingStationIds.update { it + stationId }
         }
 
         val removedStation = (_uiState.value as? FavoritesUiState.Success)?.stations?.find { it.id == stationId }
         val removedSelected = _selectedStationForDetail.value?.takeIf { it.id == stationId }
-
-        _togglingStationIds.update { it + stationId }
 
         if (_selectedStationForDetail.value?.id == stationId) {
             _selectedStationForDetail.value = null
@@ -742,7 +772,7 @@ class FavoritesViewModel(
                 currentState
             }
         }
-        val job = viewModelScope.launch(dispatcher) {
+        val job = viewModelScope.launch(dispatcher, start = CoroutineStart.LAZY) {
             try {
                 val result = repository.removeFavoriteStation(stationId)
                 if (result.isFailure && removedStation != null) {
@@ -762,11 +792,14 @@ class FavoritesViewModel(
                     }
                 }
             } finally {
-                _togglingStationIds.update { it - stationId }
-                removeJobs.remove(stationId)
+                synchronized(toggleLock) {
+                    _togglingStationIds.update { it - stationId }
+                    removeJobs.remove(stationId)
+                }
             }
         }
         removeJobs[stationId] = job
+        job.start()
         return job
     }
 
@@ -774,7 +807,7 @@ class FavoritesViewModel(
      * Resets state back to [FavoritesUiState.LoggedOut] (e.g. to re-enter email).
      */
     fun backToEmailInput() {
-        _uiState.value = FavoritesUiState.LoggedOut
+        _uiState.update { FavoritesUiState.LoggedOut }
     }
 
     /**
@@ -786,10 +819,10 @@ class FavoritesViewModel(
         telemetryEnrichmentJob?.cancel()
         invalidateRoutingCache()
         authEngine.logout()
-        if (authService != null) {
-            viewModelScope.launch {
-                authService.signOut(activityContext)
-            }
+        repository.clearOfflineCache()
+        viewModelScope.launch {
+            repository.firestoreFavoritesRepository?.clearForSignOut()
+            authService?.signOut(activityContext)
         }
         pendingEmail = ""
         _selectedStationForDetail.value = null
@@ -797,7 +830,7 @@ class FavoritesViewModel(
         currentCoordinates = null
         lastProcessedCoordinates = null
         if (repository.firestoreFavoritesRepository == null) {
-            _uiState.value = FavoritesUiState.LoggedOut
+            _uiState.update { FavoritesUiState.LoggedOut }
         }
     }
 
@@ -1009,7 +1042,15 @@ class FavoritesViewModel(
             ?: _selectedStationForDetail.value?.takeIf { it.id == stationId }
             ?: stationDetailCoordinator.stationDetailState.value.station?.takeIf { it.id == stationId }
 
-        if (newlyUpdatedStation != null) {
+        val detailStation = stationDetailCoordinator.stationDetailState.value.station
+        if (newlyUpdatedStation != null &&
+            detailStation != null &&
+            detailStation.id.equals(stationId, ignoreCase = true) &&
+            (detailStation.powers != newlyUpdatedStation.powers ||
+                detailStation.totalAvailablePlugs != newlyUpdatedStation.totalAvailablePlugs ||
+                detailStation.totalPlugs != newlyUpdatedStation.totalPlugs ||
+                detailStation.depotStatus != newlyUpdatedStation.depotStatus)
+        ) {
             stationDetailCoordinator.updateStation(newlyUpdatedStation)
         }
 

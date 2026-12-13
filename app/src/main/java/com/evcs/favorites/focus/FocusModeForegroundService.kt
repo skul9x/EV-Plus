@@ -173,14 +173,16 @@ class FocusModeForegroundService : Service() {
          * Convenience method to stop the service.
          */
         fun stop(context: Context) {
-            val intent = createStopIntent(context)
-            context.startService(intent)
+            context.stopService(Intent(context, FocusModeForegroundService::class.java))
         }
 
         /**
          * Convenience method to update audio mute preference in Focus Mode.
          */
         fun setAudioMuted(context: Context, isMuted: Boolean) {
+            if (_currentEngine.value == null) {
+                return
+            }
             val intent = Intent(context, FocusModeForegroundService::class.java).apply {
                 action = ACTION_SET_MUTED
                 putExtra(EXTRA_IS_MUTED, isMuted)
@@ -238,6 +240,10 @@ class FocusModeForegroundService : Service() {
         }
 
         if (intent.action == ACTION_SET_MUTED) {
+            if (engine == null) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
             val isMuted = intent.getBooleanExtra(EXTRA_IS_MUTED, false)
             ttsManager?.isMuted = isMuted
             engine?.setMuted(isMuted)
@@ -251,13 +257,16 @@ class FocusModeForegroundService : Service() {
 
         if (intent.action == ACTION_REROUTE) {
             val stationJson = intent.getStringExtra(EXTRA_NEW_STATION_JSON)
-            if (stationJson != null) {
+            val parsedStation = stationJson?.let {
                 try {
-                    val newStation = json.decodeFromString(Station.serializer(), stationJson)
-                    handleReroute(newStation)
-                } catch (e: Exception) {
-                    // Ignore parse errors
+                    json.decodeFromString(Station.serializer(), it)
+                } catch (_: Exception) {
+                    null
                 }
+            }
+            promoteToForegroundForStartServiceContract(parsedStation)
+            if (parsedStation != null) {
+                handleReroute(parsedStation)
             } else {
                 _currentState.value?.alternativeStation?.let { alt ->
                     handleFloatingReroute(alt)
@@ -275,7 +284,10 @@ class FocusModeForegroundService : Service() {
                     }
                 }
             }
-            return START_STICKY
+            return if (engine != null) START_STICKY else {
+                stopFocusMode()
+                START_NOT_STICKY
+            }
         }
 
         if (intent.action == ACTION_START) {
@@ -290,10 +302,12 @@ class FocusModeForegroundService : Service() {
                         level = DebugLogLevel.ERROR,
                         message = "Focus Mode Service: Lỗi parse Station JSON: ${e.message}"
                     )
+                    promoteToForegroundForStartServiceContract(null)
                     stopFocusMode()
                     return START_NOT_STICKY
                 }
             } else {
+                promoteToForegroundForStartServiceContract(null)
                 stopFocusMode()
                 return START_NOT_STICKY
             }
@@ -504,25 +518,58 @@ class FocusModeForegroundService : Service() {
         stopSelf()
     }
 
+    private fun promoteToForegroundForStartServiceContract(stationHint: Station?) {
+        val stateForNotification = _currentState.value ?: FocusModeState(
+            targetStation = stationHint ?: Station(
+                id = "focus_fallback",
+                name = "Trạm sạc VinFast",
+                address = "",
+                summary = "",
+                connectors = "",
+                depotStatus = "Available",
+                latitude = 0.0,
+                longitude = 0.0
+            ),
+            availableDcSlots = 0,
+            totalDcSlots = 0
+        )
+        val notification = FocusModeNotificationHelper.buildNotification(
+            context = applicationContext,
+            state = stateForNotification,
+            isFallbackMode = !FocusModeFloatingViewManager.canDrawOverlays(applicationContext)
+        )
+        startForegroundCompat(NOTIFICATION_ID, notification)
+    }
+
     private fun startForegroundCompat(notificationId: Int, notification: Notification) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val hasLocationPerm = LocationService(applicationContext).hasLocationPermission()
-                val foregroundServiceType = if (hasLocationPerm) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                }
-                startForeground(notificationId, notification, foregroundServiceType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasLocationPerm = LocationService(applicationContext).hasLocationPermission()
+            val primaryType = if (hasLocationPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             } else {
-                startForeground(notificationId, notification)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
-        } catch (e: Exception) {
-            AppDebugLogger.log(
-                tag = DebugLogTag.FOCUS_MODE,
-                level = DebugLogLevel.WARN,
-                message = "Focus Mode Service: startForegroundCompat warning: ${e.message}"
-            )
+            try {
+                startForeground(notificationId, notification, primaryType)
+            } catch (se: SecurityException) {
+                AppDebugLogger.log(
+                    tag = DebugLogTag.FOCUS_MODE,
+                    level = DebugLogLevel.WARN,
+                    message = "Focus Mode Service: SecurityException on FGS type $primaryType, falling back to DATA_SYNC: ${se.message}"
+                )
+                if (primaryType != ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) {
+                    try {
+                        startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    } catch (_: Exception) {}
+                }
+            } catch (e: Exception) {
+                AppDebugLogger.log(
+                    tag = DebugLogTag.FOCUS_MODE,
+                    level = DebugLogLevel.WARN,
+                    message = "Focus Mode Service: startForegroundCompat warning: ${e.message}"
+                )
+            }
+        } else {
             try {
                 startForeground(notificationId, notification)
             } catch (_: Exception) {}

@@ -121,6 +121,7 @@ class ForecastDecommissionDataPipelineTest {
                     {
                         "stationName": "VinFast Vincom Metropolis",
                         "locationId": "station_hanoi_01",
+                        "evse": "VinFast",
                         "latitude": 21.0333,
                         "longitude": 105.8150,
                         "stationAddress": "29 Lieu Giai, Ba Dinh, Hanoi",
@@ -144,6 +145,7 @@ class ForecastDecommissionDataPipelineTest {
                     {
                         "stationName": "VinFast Times City",
                         "locationId": "station_hanoi_02",
+                        "evse": "VinFast",
                         "latitude": 20.9950,
                         "longitude": 105.8680,
                         "stationAddress": "458 Minh Khai, Hai Ba Trung, Hanoi",
@@ -188,7 +190,7 @@ class ForecastDecommissionDataPipelineTest {
 
         // Verify Station 1 domain integrity
         val st1 = stations.first { it.id == "station_hanoi_01" }
-        assertEquals("VinFast Vincom Metropolis", st1.name)
+        assertEquals("Vincom Metropolis", st1.name)
         assertEquals(21.0333, st1.latitude, 0.0001)
         assertEquals(105.8150, st1.longitude, 0.0001)
         assertEquals("Available", st1.depotStatus)
@@ -200,7 +202,7 @@ class ForecastDecommissionDataPipelineTest {
 
         // Verify Station 2 domain integrity
         val st2 = stations.first { it.id == "station_hanoi_02" }
-        assertEquals("VinFast Times City", st2.name)
+        assertEquals("Times City", st2.name)
         assertEquals(20.9950, st2.latitude, 0.0001)
         assertEquals(105.8680, st2.longitude, 0.0001)
         assertEquals(3, st2.totalAvailablePlugs)
@@ -244,7 +246,7 @@ class ForecastDecommissionDataPipelineTest {
         }
 
         val cachedCoords = repository.getCachedCoordinates()
-        assertEquals(2, cachedCoords.size)
+        assertEquals(4, cachedCoords.size)
         assertTrue(cachedCoords.containsKey("station_hanoi_01"))
         assertTrue(cachedCoords.containsKey("station_hanoi_02"))
     }

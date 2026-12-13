@@ -110,7 +110,7 @@ class ApiKeyGuideUiStateTest {
 
         val step4 = presenter.state.currentStep
         assertEquals(4, step4.stepNumber)
-        assertEquals("com.evcs.favorites", step4.copyableValue)
+        assertEquals("com.evplus.app", step4.copyableValue)
         assertEquals(ApiKeyGuideProvider.PACKAGE_NAME, step4.copyableValue)
         assertTrue("Step 4 instructions must mention 'None'", step4.instructions.contains("None"))
         assertTrue("Step 4 instructions must mention 'Routes API'", step4.instructions.contains("Routes API"))

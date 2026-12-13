@@ -443,7 +443,7 @@ class FavoritesLiveEnrichmentTest {
 
         // 3a. Verify Station 1 (Bắc Ninh - Dabaco): Enriched with exact live telemetry 2/4 and 2/2
         val station1 = stations.first { it.id == "C.BNI0012" }
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ Enriched", station1.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ Enriched", station1.name)
         assertEquals(21.1452, station1.latitude, 0.0001)
         assertEquals(106.1553, station1.longitude, 0.0001)
         assertEquals(4, station1.totalAvailablePlugs) // 2 + 2
@@ -501,7 +501,8 @@ class FavoritesLiveEnrichmentTest {
         // Create a brand new repository instance with the same storage (simulating app restart)
         val restoredRepository = EvcsRepository(
             apiClient = apiClient,
-            cacheStorage = persistentStorage
+            cacheStorage = persistentStorage,
+            eagerLoadCache = true
         )
 
         // Cached coordinates must be immediately available without HTML fetching

@@ -166,7 +166,7 @@ data class HereConnector(
      * Normalized power rating in kilowatts (kW).
      */
     val powerKw: Double
-        get() = if (maxPowerLevel > 1000.0) maxPowerLevel / 1000.0 else maxPowerLevel
+        get() = if (maxPowerLevel >= 1000.0) maxPowerLevel / 1000.0 else maxPowerLevel
 
     /**
      * Identifies whether this connector represents a DC fast charger (>= 20kW, excluding 22kW AC).
@@ -343,7 +343,7 @@ object HereModelMapper {
                             ?: status.physicalReference?.takeIf { it.isNotBlank() }?.let { guns.add(it) }
                     }
                 } else {
-                    val avail = conn.numberOfAvailable ?: 0
+                    val avail = conn.numberOfAvailable ?: conn.connectorStatuses?.numberOfAvailable ?: 0
                     val total = conn.numberOfConnectors ?: (if (avail > 0) avail else 1)
                     availableSum += avail
                     totalSum += total
@@ -379,7 +379,21 @@ object HereModelMapper {
         val totalPlugs = powerPorts.sumOf { it.totalPlugs }
 
         val connectorsString = powerPorts.joinToString(", ") { it.label }
-        val depotStatus = if (totalPlugs > 0 && totalAvailable == 0) "Occupied" else "Normal"
+        val allConnectors = hereStation.allConnectors()
+        val relevantConnectors = when {
+            dcOnly -> allConnectors.filter { it.isDcCharging }
+            carOnly -> allConnectors.filter { it.isDcCharging || it.isCarAcCharging }
+            else -> allConnectors
+        }
+        val allStatuses = relevantConnectors.flatMap { it.allStatuses() }
+        val allOutOfService = totalPlugs > 0 &&
+            allStatuses.isNotEmpty() &&
+            allStatuses.all { it.state.equals("OUT_OF_SERVICE", ignoreCase = true) }
+        val depotStatus = when {
+            allOutOfService -> "Out of Service"
+            totalPlugs > 0 && totalAvailable == 0 -> "Occupied"
+            else -> "Normal"
+        }
 
         val domainId = hereStation.cpoId?.takeIf { it.isNotBlank() }
             ?: hereStation.id.ifBlank { "here_${hereStation.name.hashCode()}" }

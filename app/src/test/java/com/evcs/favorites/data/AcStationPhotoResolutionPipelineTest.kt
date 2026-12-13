@@ -381,7 +381,7 @@ class AcStationPhotoResolutionPipelineTest {
         assertEquals(cdnPhoto2, enrichedStation.images[1])
         assertEquals(cdnPhoto1, enrichedStation.image)
         assertFalse(finalState.isLoadingTelemetry)
-        assertEquals(4.8, finalState.rating?.avg ?: 0.0, 0.01)
+        assertNull("AC-only station skips DC token/rating handshake", finalState.rating)
     }
 
     // =========================================================================
@@ -456,7 +456,7 @@ class AcStationPhotoResolutionPipelineTest {
         assertTrue(state.station!!.images.isEmpty())
         assertNull(state.error)
         assertFalse(state.isLoadingTelemetry)
-        assertEquals(4.5, state.rating?.avg ?: 0.0, 0.01)
+        assertNull("AC-only station skips DC token/rating handshake", state.rating)
     }
 
     // =========================================================================

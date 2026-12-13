@@ -6,9 +6,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToInt
 
 /**
  * Parser and normalizer for EVCS live station telemetry, authentication tokens, and port status.
@@ -29,7 +31,7 @@ object StationTelemetryParser {
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val TICKER_DIV_REGEX = Regex("""<div[^>]*class=["']([^"']+)["'][^>]*>""")
-    private val PORTS_PILL_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW[^<]*?(\d+)\s*/\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val PORTS_PILL_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW[^0-9]*?(\d+)\s*/\s*(\d+)""", RegexOption.IGNORE_CASE)
 
     val KW_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW""", RegexOption.IGNORE_CASE)
     val MULTIPLIER_BEFORE_REGEX = Regex("""(\d+)\s*(?:x|\*)\s*(\d+(?:\.\d+)?)\s*kW""", RegexOption.IGNORE_CASE)
@@ -130,12 +132,29 @@ object StationTelemetryParser {
      * Parses real-time charging telemetry payload returned by `POST /charging`.
      */
     fun parseChargingResponse(jsonString: String): Result<StationTelemetry> = runCatching {
+        val rawElement = json.parseToJsonElement(jsonString)
+        val rawObj = rawElement as? JsonObject
+            ?: throw IllegalArgumentException("Charging response must be a JSON object")
+        val hasBusyKey = (rawObj["busyKw"] != null && rawObj["busyKw"] != JsonNull) ||
+            (rawObj["chargingKw"] != null && rawObj["chargingKw"] != JsonNull)
+
         val raw = json.decodeFromString<ChargingResponseRaw>(jsonString)
 
-        val busyByKw = (raw.busyKw ?: emptyMap()).mapNotNull { (k, v) ->
-            val kw = k.toDoubleOrNull()?.toInt() ?: return@mapNotNull null
-            kw to v
-        }.toMap()
+        val totalPorts = maxOf(0, raw.totalPorts)
+        val charging = maxOf(0, raw.charging)
+        val free = maxOf(0, raw.free)
+        val maintPorts = maxOf(0, raw.maintPorts)
+        val portsHtml = raw.ports?.takeIf { it.isNotBlank() }
+        val hasLiveTelemetry = hasBusyKey || !portsHtml.isNullOrBlank() || totalPorts > 0 || charging > 0 || free > 0
+
+        val busyByKw = if (hasLiveTelemetry) {
+            (raw.busyKw ?: emptyMap()).mapNotNull { (k, v) ->
+                val kw = k.toDoubleOrNull()?.toInt() ?: return@mapNotNull null
+                kw to maxOf(0, v)
+            }.toMap()
+        } else {
+            emptyMap()
+        }
 
         val locked = isLockedTicker(raw.ticker)
         val cleanForecast = if (locked) null else sanitizeForecast(raw.ticker)
@@ -146,12 +165,14 @@ object StationTelemetryParser {
             cleanForecast = cleanForecast,
             isLocked = locked,
             uToken = raw.u,
-            totalPorts = maxOf(0, raw.totalPorts),
-            charging = maxOf(0, raw.charging),
-            free = maxOf(0, raw.free),
-            maintPorts = maxOf(0, raw.maintPorts),
+            totalPorts = totalPorts,
+            charging = charging,
+            free = free,
+            maintPorts = maintPorts,
             depotMaint = raw.depotMaint,
-            portsHtml = raw.ports?.takeIf { it.isNotBlank() }
+            portsHtml = portsHtml,
+            hasLiveTelemetry = hasLiveTelemetry,
+            isPartial = raw.partial
         )
     }
 
@@ -162,20 +183,31 @@ object StationTelemetryParser {
     fun parsePortsHtml(portsHtml: String?): List<StationPortStatus> {
         if (portsHtml.isNullOrBlank()) return emptyList()
 
+        val plainText = HTML_TAG_REGEX.replace(portsHtml, " ")
         val byKw = LinkedHashMap<Int, StationPortStatus>()
-        for (match in PORTS_PILL_REGEX.findAll(portsHtml)) {
+        for (match in PORTS_PILL_REGEX.findAll(plainText)) {
             val kw = match.groups[1]?.value?.toDoubleOrNull()?.toInt() ?: continue
             val rawAvail = match.groups[2]?.value?.toIntOrNull() ?: continue
             val total = match.groups[3]?.value?.toIntOrNull() ?: continue
             if (kw <= 0 || total <= 0) continue
 
-            if (!byKw.containsKey(kw)) {
-                val available = rawAvail.coerceIn(0, total)
+            val available = rawAvail.coerceIn(0, total)
+            val existing = byKw[kw]
+            if (existing == null) {
                 byKw[kw] = StationPortStatus(
                     kw = kw,
                     availablePorts = available,
                     totalPorts = total,
                     busyCount = total - available
+                )
+            } else {
+                val newAvail = existing.availablePorts + available
+                val newTotal = existing.totalPorts + total
+                byKw[kw] = StationPortStatus(
+                    kw = kw,
+                    availablePorts = newAvail,
+                    totalPorts = newTotal,
+                    busyCount = newTotal - newAvail
                 )
             }
         }
@@ -283,9 +315,8 @@ object StationTelemetryParser {
         if (tickerHtml.contains("amd-ticker amd-locked") || tickerHtml.contains(PROMOTIONAL_UPSELL_TEXT, ignoreCase = true)) {
             return true
         }
-        val tickerDivMatch = TICKER_DIV_REGEX.find(tickerHtml)
-        if (tickerDivMatch != null) {
-            val classes = tickerDivMatch.groupValues[1].split(" ")
+        for (tickerDivMatch in TICKER_DIV_REGEX.findAll(tickerHtml)) {
+            val classes = tickerDivMatch.groupValues[1].trim().split(WHITESPACE_REGEX)
             if (classes.contains("amd-locked")) {
                 return true
             }
@@ -318,7 +349,13 @@ object StationTelemetryParser {
      * Parses connector definitions (e.g. "60kW x 4, 120kW x 6" or "120kW, 60kW") and derives
      * available port counts per kW tier using `availablePorts = max(0, totalPorts - busyCount)`.
      */
-    fun derivePortStatuses(connectors: String?, busyByKw: Map<Int, Int>): List<StationPortStatus> {
+    fun derivePortStatuses(
+        connectors: String?,
+        busyByKw: Map<Int, Int>,
+        hasLiveTelemetry: Boolean = true,
+        depotMaint: Boolean = false,
+        maintPorts: Int = 0
+    ): List<StationPortStatus> {
         val portConfigs = parseConnectorDefinitions(connectors)
         val allKws = if (portConfigs.isNotEmpty() || busyByKw.isNotEmpty()) {
             (portConfigs.keys + busyByKw.keys).filter { it > 0 }.distinct().sortedDescending()
@@ -326,10 +363,14 @@ object StationTelemetryParser {
             emptyList()
         }
 
+        var remainingMaint = if (!depotMaint && hasLiveTelemetry) maxOf(0, maintPorts) else 0
         return allKws.map { kw ->
-            val totalPorts = portConfigs[kw] ?: maxOf(busyByKw[kw] ?: 0, 1)
-            val busyCount = busyByKw[kw] ?: 0
-            val available = maxOf(0, totalPorts - busyCount)
+            val busyCount = maxOf(0, busyByKw[kw] ?: 0)
+            val totalPorts = portConfigs[kw] ?: maxOf(busyCount, 1)
+            val rawAvailable = maxOf(0, totalPorts - busyCount)
+            val tierMaint = minOf(rawAvailable, remainingMaint)
+            remainingMaint -= tierMaint
+            val available = if (depotMaint || !hasLiveTelemetry) 0 else maxOf(0, rawAvailable - tierMaint)
             StationPortStatus(
                 kw = kw,
                 availablePorts = available,
@@ -346,24 +387,34 @@ object StationTelemetryParser {
     fun derivePortStatuses(
         powers: List<PowerPort>,
         busyByKw: Map<Int, Int>,
-        connectors: String? = null
+        connectors: String? = null,
+        hasLiveTelemetry: Boolean = true,
+        depotMaint: Boolean = false,
+        maintPorts: Int = 0
     ): List<StationPortStatus> {
-        val portMap = powers.filter { it.typeWatts > 0 }.associateBy { (it.typeWatts / 1000).toInt() }
-        val allKws = (portMap.keys + busyByKw.keys).filter { it > 0 }.distinct().sortedDescending()
+        val groupedPowers = powers.filter { it.typeWatts > 0 }
+            .groupBy { (it.typeWatts / 1000.0).roundToInt() }
+        val allKws = (groupedPowers.keys + busyByKw.keys).filter { it > 0 }.distinct().sortedDescending()
         val connectorCounts = parseConnectorDefinitions(connectors)
 
+        var remainingMaint = if (!depotMaint && hasLiveTelemetry) maxOf(0, maintPorts) else 0
         return allKws.map { kw ->
-            val power = portMap[kw]
-            val totalFromPower = power?.totalPlugs?.takeIf { it > 0 }
+            val group = groupedPowers[kw].orEmpty()
+            val totalFromPower = group.sumOf { maxOf(0, it.totalPlugs) }.takeIf { it > 0 }
             val totalFromConnector = connectorCounts[kw]?.takeIf { it > 0 }
-                ?: power?.label?.let { extractMultiplierCount(it)?.takeIf { c -> c > 0 } }
-                ?: power?.displayString?.let { extractMultiplierCount(it)?.takeIf { c -> c > 0 } }
+                ?: group.firstNotNullOfOrNull { p ->
+                    extractMultiplierCount(p.label)?.takeIf { c -> c > 0 }
+                        ?: extractMultiplierCount(p.displayString)?.takeIf { c -> c > 0 }
+                }
+            val busyCount = maxOf(0, busyByKw[kw] ?: 0)
             val totalPorts = totalFromPower
                 ?: totalFromConnector
-                ?: maxOf(busyByKw[kw] ?: 0, 1)
+                ?: maxOf(busyCount, 1)
 
-            val busyCount = busyByKw[kw] ?: 0
-            val available = maxOf(0, totalPorts - busyCount)
+            val rawAvailable = maxOf(0, totalPorts - busyCount)
+            val tierMaint = minOf(rawAvailable, remainingMaint)
+            remainingMaint -= tierMaint
+            val available = if (depotMaint || !hasLiveTelemetry) 0 else maxOf(0, rawAvailable - tierMaint)
             StationPortStatus(
                 kw = kw,
                 availablePorts = available,
@@ -394,10 +445,10 @@ object StationTelemetryParser {
     private fun unescapeHtml(text: String): String {
         return text
             .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
     }
 }

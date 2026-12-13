@@ -108,7 +108,8 @@ object NearbyStationFilter {
             }
 
             val isOutOfService = station.depotStatus.equals("Maintaining", ignoreCase = true) ||
-                    station.depotStatus.equals("OutOfService", ignoreCase = true)
+                    station.depotStatus.equals("OutOfService", ignoreCase = true) ||
+                    station.depotStatus.equals("Out of Service", ignoreCase = true)
             if (isOutOfService) {
                 return@filter false
             }
@@ -159,7 +160,8 @@ object NearbyStationFilter {
             }
 
             val isOutOfService = station.depotStatus.equals("Maintaining", ignoreCase = true) ||
-                    station.depotStatus.equals("OutOfService", ignoreCase = true)
+                    station.depotStatus.equals("OutOfService", ignoreCase = true) ||
+                    station.depotStatus.equals("Out of Service", ignoreCase = true)
             if (isOutOfService) {
                 return@filter false
             }
@@ -179,7 +181,7 @@ object NearbyStationFilter {
                 }
                 SmartFilterMode.AC -> {
                     station.powers.any { power ->
-                        power.isAc() && power.availablePlugs > 0
+                        power.isAc() && (power.availablePlugs > 0 || (includeFullStations && power.totalPlugs > 0))
                     }
                 }
                 SmartFilterMode.DC -> {
@@ -203,7 +205,7 @@ object NearbyStationFilter {
                                 }
                                 QuickChipOption.AC -> {
                                     station.powers.any { power ->
-                                        power.isAc() && power.availablePlugs > 0
+                                        power.isAc() && (power.availablePlugs > 0 || (includeFullStations && power.totalPlugs > 0))
                                     }
                                 }
                                 else -> {

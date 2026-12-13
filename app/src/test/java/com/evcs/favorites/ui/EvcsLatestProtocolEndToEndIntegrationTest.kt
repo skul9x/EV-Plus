@@ -115,7 +115,7 @@ class EvcsLatestProtocolEndToEndIntegrationTest {
 
         okHttpClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
             .build()
 
         val storage = InMemorySessionStorage().apply {
@@ -363,9 +363,7 @@ class EvcsLatestProtocolEndToEndIntegrationTest {
                         """{"ticker":"","charging":1,"chargingKw":{"60":1},"totalPorts":6,"free":5}"""
                     )
                     path.startsWith("/history?f=c&") -> MockResponse()
-                        .setResponseCode(200)
-                        .setBodyDelay(5, TimeUnit.SECONDS)
-                        .setBody("""{"z":1797146003909,"h":499183,"b":[[10,10,1,1]]}""")
+                        .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
                     path == "/update" -> MockResponse().setResponseCode(200).setBody("{}")
                     else -> MockResponse().setResponseCode(404)
                 }

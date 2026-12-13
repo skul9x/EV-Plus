@@ -353,12 +353,16 @@ class HereAcDiscoveryAndHtmlNameResolutionEngineTest {
         mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody(html))
 
         val nameFirst = resolver.resolveStationNameFromHtml("C.BNI11197", "29 Bình Than 1")
-        val nameSecond = resolver.resolveStationNameFromHtml("C.BNI11197", "29 Bình Than 1")
-
+        val nameCached = resolver.resolveStationNameFromHtml("C.BNI11197", "29 Bình Than 1")
         assertEquals("TƯ NHÂN Nguyễn Văn Đức", nameFirst)
+        assertEquals("TƯ NHÂN Nguyễn Văn Đức", nameCached)
+        assertEquals("Default lookup uses TTL cache", 1, mockWebServer.requestCount)
+
+        val nameSecond = resolver.resolveStationNameFromHtml("C.BNI11197", "29 Bình Than 1", bypassCache = true)
+
         assertEquals("TƯ NHÂN Nguyễn Văn Đức", nameSecond)
 
-        // Must execute 2 separate HTTP requests without in-memory cache hit
+        // Must execute 2 separate HTTP requests when bypassCache = true
         assertEquals("Must execute 2 fresh network calls", 2, mockWebServer.requestCount)
     }
 
@@ -394,7 +398,7 @@ class HereAcDiscoveryAndHtmlNameResolutionEngineTest {
                             createStation(
                                 id = "VF-BNI-02",
                                 cpoId = "C.BNI00088",
-                                name = "VinFast Generic",
+                                name = "Trạm sạc VinFast",
                                 address = "Gia Bình, Bắc Ninh",
                                 latitude = 21.1700,
                                 longitude = 106.0750,

@@ -54,27 +54,27 @@ class StationNameDisplayAndSanitizationTest {
 
     @Test
     fun testStationNameSanitizerGuillemetPrefixes() {
-        // Standard distance with guillemet
+        // Standard distance with guillemet (also strips redundant VinFast brand prefix)
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("5.4km » VinFast - CHXD Petrolimex")
         )
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("9.1km » VinFast - CHXD Petrolimex")
         )
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("500m » VinFast - CHXD Petrolimex")
         )
         // Leading tilde with guillemet
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("~5.4km » VinFast - CHXD Petrolimex")
         )
         // Space variations around guillemet
         assertEquals(
-            "VinFast Trạm Dừng Nghỉ",
+            "Trạm Dừng Nghỉ",
             StationNameSanitizer.sanitize("15.2 km »  VinFast Trạm Dừng Nghỉ")
         )
     }
@@ -83,36 +83,36 @@ class StationNameDisplayAndSanitizationTest {
     fun testStationNameSanitizerSeparatorAndSpacePrefixes() {
         // Comma decimal with hyphen separator
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("12,5km - VinFast - CHXD Petrolimex")
         )
         // Space inside distance with colon separator
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("5.4 km : VinFast - CHXD Petrolimex")
         )
         // Meter prefix followed directly by space
         assertEquals(
-            "VinFast - CHXD Petrolimex",
+            "CHXD Petrolimex",
             StationNameSanitizer.sanitize("500m VinFast - CHXD Petrolimex")
         )
         // Kilometre with hyphen
         assertEquals(
-            "VinFast Ocean Park",
+            "Ocean Park",
             StationNameSanitizer.sanitize("5.4km - VinFast Ocean Park")
         )
         // Tilde prefix with colon
         assertEquals(
-            "VinFast Landmark 81",
+            "Landmark 81",
             StationNameSanitizer.sanitize("~9.1km : VinFast Landmark 81")
         )
     }
 
     @Test
     fun testStationNameSanitizerPreservesValidNames() {
-        // Normal VinFast name
+        // Normal VinFast name has redundant VinFast brand prefix stripped
         assertEquals(
-            "VinFast - Royal City",
+            "Royal City",
             StationNameSanitizer.sanitize("VinFast - Royal City")
         )
         // Landmark with "Km" as highway milestone (Km is before number, must NOT be stripped)
@@ -123,7 +123,7 @@ class StationNameDisplayAndSanitizationTest {
         // Long realistic station name
         val longStationName = "VinFast - Hộ kinh doanh Trịnh Thị Duyên - Gia Bình"
         assertEquals(
-            longStationName,
+            "Hộ kinh doanh Trịnh Thị Duyên - Gia Bình",
             StationNameSanitizer.sanitize(longStationName)
         )
         // Partner brand station
@@ -138,8 +138,9 @@ class StationNameDisplayAndSanitizationTest {
         assertEquals("", StationNameSanitizer.sanitize(null))
         assertEquals("", StationNameSanitizer.sanitize(""))
         assertEquals("", StationNameSanitizer.sanitize("   "))
-        assertEquals("", StationNameSanitizer.sanitize("5.4km » "))
-        assertEquals("", StationNameSanitizer.sanitize("9.1km »   "))
+        // Preserves trimmed input when stripping would yield empty string
+        assertEquals("5.4km »", StationNameSanitizer.sanitize("5.4km » "))
+        assertEquals("9.1km »", StationNameSanitizer.sanitize("9.1km »   "))
     }
 
     // =========================================================================
@@ -158,7 +159,7 @@ class StationNameDisplayAndSanitizationTest {
 
         val domain = raw.toDomainStation()
 
-        assertEquals("VinFast - CHXD Petrolimex Số 10", domain.name)
+        assertEquals("CHXD Petrolimex Số 10", domain.name)
         assertFalse("Domain station name must not retain distance prefix", domain.name.contains("5.4km"))
         assertFalse("Domain station name must not retain guillemet", domain.name.contains("»"))
     }
@@ -184,7 +185,7 @@ class StationNameDisplayAndSanitizationTest {
 
         val merged = repository.mergeToDomainStation(fav, search)
 
-        assertEquals("VinFast Petrolimex Updated", merged.name)
+        assertEquals("Petrolimex Updated", merged.name)
         assertFalse(merged.name.contains("5.4km"))
         assertFalse(merged.name.contains("»"))
     }
@@ -199,7 +200,7 @@ class StationNameDisplayAndSanitizationTest {
 
         val merged = repository.mergeToDomainStation(fav, null)
 
-        assertEquals("VinFast Royal City", merged.name)
+        assertEquals("Royal City", merged.name)
         assertFalse(merged.name.contains("9.1km"))
         assertFalse(merged.name.contains("»"))
     }
@@ -220,7 +221,7 @@ class StationNameDisplayAndSanitizationTest {
 
         val merged = repository.mergeToDomainStation(fav, searchWithBlankName)
 
-        assertEquals("VinFast Big C Thăng Long", merged.name)
+        assertEquals("Big C Thăng Long", merged.name)
         assertFalse(merged.name.contains("12,5km"))
     }
 
@@ -243,7 +244,7 @@ class StationNameDisplayAndSanitizationTest {
 
         val rawFavorite = domainStation.toFavoriteStationRaw()
 
-        assertEquals("VinFast - CHXD Petrolimex", rawFavorite.name)
+        assertEquals("CHXD Petrolimex", rawFavorite.name)
         assertFalse("Persisted raw favorite name must never contain distance prefix", rawFavorite.name.contains("5.4km"))
         assertFalse("Persisted raw favorite name must never contain guillemet", rawFavorite.name.contains("»"))
     }
@@ -329,7 +330,7 @@ class StationNameDisplayAndSanitizationTest {
             totalPlugs = 4
         )
 
-        assertEquals("VinFast - Hộ kinh doanh Trịnh Thị Duyên - Gia Bình", longStation.name)
+        assertEquals("Hộ kinh doanh Trịnh Thị Duyên - Gia Bình", longStation.name)
         assertNotNull(longStation.id)
         assertNotNull(longStation.address)
 

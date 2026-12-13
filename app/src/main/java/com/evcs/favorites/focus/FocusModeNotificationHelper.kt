@@ -1,5 +1,6 @@
 package com.evcs.favorites.focus
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import com.evcs.favorites.MainActivity
 import com.evcs.favorites.R
@@ -21,15 +23,17 @@ object FocusModeNotificationHelper {
 
     const val CHANNEL_ID = "evplus_focus_mode_channel"
     const val CHANNEL_NAME = "EV-Plus Focus Mode Telemetry"
+    const val ALERT_CHANNEL_ID = "evcs_focus_alert_channel"
+    const val ALERT_CHANNEL_NAME = "Cảnh báo trạm sạc Focus Mode"
     const val NOTIFICATION_ID = 2026
 
     /**
-     * Initializes the notification channel required for Android O (API 26) and above.
+     * Initializes the notification channels required for Android O (API 26) and above.
      */
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            val channel = NotificationChannel(
+            val ongoingChannel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW
@@ -37,7 +41,32 @@ object FocusModeNotificationHelper {
                 description = "Hiển thị trạng thái cổng sạc theo thời gian thực khi đang dẫn đường"
                 setShowBadge(false)
             }
-            notificationManager?.createNotificationChannel(channel)
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                ALERT_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Cảnh báo hết trụ DC và gợi ý đổi trạm khi không có cửa sổ nổi"
+                setShowBadge(false)
+            }
+            notificationManager?.createNotificationChannel(ongoingChannel)
+            notificationManager?.createNotificationChannel(alertChannel)
+        }
+    }
+
+    /**
+     * Builds Android 14+ ActivityOptions bundle allowing notification PendingIntent
+     * to launch the reroute trampoline Activity from the background.
+     */
+    internal fun createBalAllowedOptionsBundle(): Bundle? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+                .toBundle()
+        } else {
+            null
         }
     }
 
@@ -81,16 +110,18 @@ object FocusModeNotificationHelper {
             "${state.statusBadgeText} • Cách $distStr"
         }
 
-        val priority = if (isFallbackMode && state.isDcFull) {
+        val useHighImportanceAlert = isFallbackMode && state.isDcFull
+        val channelId = if (useHighImportanceAlert) ALERT_CHANNEL_ID else CHANNEL_ID
+        val priority = if (useHighImportanceAlert) {
             NotificationCompat.PRIORITY_HIGH
         } else {
             NotificationCompat.PRIORITY_LOW
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setContentTitle(title)
             .setContentText(contentText)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_car_notification)
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(!isFallbackMode)
@@ -103,16 +134,35 @@ object FocusModeNotificationHelper {
             )
 
         // When slots are full and an alternative station recommendation exists,
-        // attach 1-tap "Đổi trạm" action button and BigTextStyle expansion
+        // attach 1-tap "Đổi trạm" action button via BAL-safe trampoline Activity
         if (state.isDcFull && state.alternativeStation != null) {
             val alt = state.alternativeStation
-            val rerouteIntent = FocusModeForegroundService.createRerouteIntent(context, alt.station)
-            val reroutePendingIntent = PendingIntent.getService(
-                context,
-                2,
-                rerouteIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val serviceRerouteIntent = FocusModeForegroundService.createRerouteIntent(context, alt.station)
+            val trampolineIntent = Intent(context, FocusModeRerouteTrampolineActivity::class.java).apply {
+                action = FocusModeForegroundService.ACTION_REROUTE
+                putExtra(
+                    FocusModeForegroundService.EXTRA_NEW_STATION_JSON,
+                    serviceRerouteIntent.getStringExtra(FocusModeForegroundService.EXTRA_NEW_STATION_JSON)
+                )
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val balOptions = createBalAllowedOptionsBundle()
+            val reroutePendingIntent = if (balOptions != null) {
+                PendingIntent.getActivity(
+                    context,
+                    2,
+                    trampolineIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    balOptions
+                )
+            } else {
+                PendingIntent.getActivity(
+                    context,
+                    2,
+                    trampolineIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
             val actionLabel = "Đổi trạm: ${alt.station.name}"
             builder.addAction(
                 android.R.drawable.ic_menu_directions,

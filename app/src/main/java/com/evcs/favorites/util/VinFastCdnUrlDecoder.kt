@@ -4,6 +4,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * High-performance multi-pass Base64 decoder for extracting direct CDN URLs
@@ -29,13 +30,14 @@ object VinFastCdnUrlDecoder {
         }
     }
 
-    @Volatile
-    var cacheHits: Long = 0L
-        internal set
+    private val cacheHitsCounter = AtomicLong(0L)
+    private val cacheMissesCounter = AtomicLong(0L)
 
-    @Volatile
-    var cacheMisses: Long = 0L
-        internal set
+    val cacheHits: Long
+        get() = cacheHitsCounter.get()
+
+    val cacheMisses: Long
+        get() = cacheMissesCounter.get()
 
     /**
      * Decodes a raw media string into a direct VinFast CloudFront S3 CDN URL.
@@ -75,41 +77,38 @@ object VinFastCdnUrlDecoder {
         synchronized(cacheLock) {
             val cached = lruCache[token]
             if (cached != null) {
-                cacheHits++
+                cacheHitsCounter.incrementAndGet()
                 return cached
             }
         }
 
         return try {
-            cacheMisses++
-            // Pass 1: Decode raw Base64 token to intermediate base64 string
+            cacheMissesCounter.incrementAndGet()
+            // Pass 1: Decode raw Base64 token to intermediate base64 string or direct URL
             val pass1Bytes = decodeBase64(token) ?: return null
             val pass1Str = String(pass1Bytes, StandardCharsets.UTF_8).trim()
 
-            // If Pass 1 already resolved to an absolute URL (e.g. single-encoded token)
-            if (isValidHttpUrl(pass1Str)) {
-                val decoded = URLDecoder.decode(pass1Str, StandardCharsets.UTF_8.name())
+            // If Pass 1 already resolved to a URL (e.g. single-encoded token)
+            resolveCandidateUrl(pass1Str)?.let { allowedUrl ->
                 synchronized(cacheLock) {
-                    lruCache[token] = decoded
+                    lruCache[token] = allowedUrl
                 }
-                return decoded
+                return allowedUrl
+            }
+            if (isHttpSchemeOrEncodedPrefix(pass1Str)) {
+                // Resolved to a non-allowlisted or invalid HTTP URL; do not fall through to Pass 2
+                return null
             }
 
-            // Pass 2: Decode intermediate base64 string to percent-encoded URL string
+            // Pass 2: Decode intermediate base64 string to URL string (raw or percent-encoded)
             val pass2Bytes = decodeBase64(pass1Str) ?: return null
             val pass2Str = String(pass2Bytes, StandardCharsets.UTF_8).trim()
 
-            // Pass 3: URL unescape to resolve final CDN URL
-            val decodedUrl = URLDecoder.decode(pass2Str, StandardCharsets.UTF_8.name()).trim()
-
-            if (isValidHttpUrl(decodedUrl)) {
-                synchronized(cacheLock) {
-                    lruCache[token] = decodedUrl
-                }
-                decodedUrl
-            } else {
-                null
+            val allowedUrl = resolveCandidateUrl(pass2Str) ?: return null
+            synchronized(cacheLock) {
+                lruCache[token] = allowedUrl
             }
+            allowedUrl
         } catch (_: Exception) {
             null
         }
@@ -129,8 +128,8 @@ object VinFastCdnUrlDecoder {
     fun clearCache() {
         synchronized(cacheLock) {
             lruCache.clear()
-            cacheHits = 0L
-            cacheMisses = 0L
+            cacheHitsCounter.set(0L)
+            cacheMissesCounter.set(0L)
         }
     }
 
@@ -169,7 +168,12 @@ object VinFastCdnUrlDecoder {
     internal fun extractToken(input: String): String {
         val match = FILE_PARAM_REGEX.find(input)
         return if (match != null) {
-            match.groupValues[1].trim()
+            val rawParam = match.groupValues[1].trim()
+            if (rawParam.contains('%')) {
+                runCatching { decodePercentPreservingPlus(rawParam) }.getOrDefault(rawParam)
+            } else {
+                rawParam
+            }
         } else {
             if (input.startsWith("http://", ignoreCase = true) || input.startsWith("https://", ignoreCase = true)) {
                 ""
@@ -177,6 +181,29 @@ object VinFastCdnUrlDecoder {
                 input
             }
         }
+    }
+
+    private fun isHttpSchemeOrEncodedPrefix(value: String): Boolean {
+        return value.startsWith("http://", ignoreCase = true) ||
+            value.startsWith("https://", ignoreCase = true) ||
+            value.startsWith("http%3A", ignoreCase = true) ||
+            value.startsWith("https%3A", ignoreCase = true)
+    }
+
+    private fun resolveCandidateUrl(candidate: String): String? {
+        val url = when {
+            candidate.startsWith("http://", ignoreCase = true) ||
+                candidate.startsWith("https://", ignoreCase = true) -> candidate
+            candidate.startsWith("http%3A", ignoreCase = true) ||
+                candidate.startsWith("https%3A", ignoreCase = true) ->
+                runCatching { decodePercentPreservingPlus(candidate).trim() }.getOrNull() ?: return null
+            else -> return null
+        }
+        return if (isAllowedDirectCdnUrl(url)) url else null
+    }
+
+    private fun decodePercentPreservingPlus(value: String): String {
+        return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
     }
 
     private fun decodeBase64(input: String): ByteArray? {

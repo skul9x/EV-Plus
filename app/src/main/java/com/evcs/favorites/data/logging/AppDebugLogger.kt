@@ -25,6 +25,9 @@ object AppDebugLogger {
 
     @Volatile
     var isEnabled: Boolean = BuildConfig.DEBUG
+        set(value) {
+            field = if (BuildConfig.DEBUG) value else false
+        }
 
     private val buffer = ArrayDeque<DebugLogEntry>(MAX_CAPACITY)
     private val lock = Any()

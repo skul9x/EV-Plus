@@ -329,7 +329,7 @@ class MapIntentIntegrationTest {
         val cachedAfterOnline = repository.getCachedFavorites()
         assertEquals(2, cachedAfterOnline.size)
         val cachedStation1 = cachedAfterOnline.first { it.id == "C.BNI0012" }
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ", cachedStation1.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", cachedStation1.name)
         assertEquals(21.1452, cachedStation1.latitude, 0.001)
         assertEquals(106.1553, cachedStation1.longitude, 0.001)
         assertEquals(4, cachedStation1.totalAvailablePlugs) // 3 + 1
@@ -347,7 +347,7 @@ class MapIntentIntegrationTest {
         assertEquals(2, offlineStations.size)
 
         val reloadedDabaco = offlineStations.first { it.id == "C.BNI0012" }
-        assertEquals("VinFast - TTTM Dabaco Mart Quế Võ", reloadedDabaco.name)
+        assertEquals("TTTM Dabaco Mart Quế Võ", reloadedDabaco.name)
         assertEquals(4, reloadedDabaco.totalAvailablePlugs)
         assertNotNull(reloadedDabaco.distanceKm)
         assertTrue(reloadedDabaco.distanceKm!! > 0.0)

@@ -407,7 +407,7 @@ class HereFallbackStationModelAndNameResolutionTest {
         assertFalse("Must NOT contain 7kW scooter port", dcDomain.powers.any { it.label == "7kW" })
         assertEquals(3, dcDomain.totalAvailablePlugs) // 2 (60kW) + 1 (150kW)
         assertEquals(4, dcDomain.totalPlugs) // 2 + 2
-        assertEquals("Trống 3/4 cổng sạc DC", dcDomain.summary)
+        assertEquals("24/7", dcDomain.summary)
         assertEquals("Normal", dcDomain.depotStatus)
 
         // dcOnly = false -> Car AC (22kW) included, 7kW scooter excluded
@@ -417,7 +417,7 @@ class HereFallbackStationModelAndNameResolutionTest {
         assertFalse("Must NOT contain 7kW scooter port", fullDomain.powers.any { it.label == "7kW" })
         assertEquals(5, fullDomain.totalAvailablePlugs) // 3 DC + 2 AC
         assertEquals(6, fullDomain.totalPlugs) // 4 DC + 2 AC
-        assertEquals("Trống 5/6 cổng sạc", fullDomain.summary)
+        assertEquals("24/7", fullDomain.summary)
     }
 
     @Test
@@ -435,7 +435,7 @@ class HereFallbackStationModelAndNameResolutionTest {
         assertEquals(0, domain.totalAvailablePlugs)
         assertEquals(4, domain.totalPlugs)
         assertEquals("Occupied", domain.depotStatus)
-        assertEquals("Trống 0/4 cổng sạc DC", domain.summary)
+        assertEquals("24/7", domain.summary)
     }
 
     @Test
@@ -451,7 +451,7 @@ class HereFallbackStationModelAndNameResolutionTest {
         assertEquals(0, domain.totalAvailablePlugs)
         assertEquals(0, domain.totalPlugs)
         assertEquals("Normal", domain.depotStatus)
-        assertEquals("Không có súng sạc DC", domain.summary)
+        assertEquals("24/7", domain.summary)
     }
 
     // =========================================================================

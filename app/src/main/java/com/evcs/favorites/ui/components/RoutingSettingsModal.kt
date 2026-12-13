@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.evcs.favorites.BuildConfig
 import com.evcs.favorites.data.preferences.FocusModePreferences
 import com.evcs.favorites.data.preferences.OrientationPreferences
 import com.evcs.favorites.data.preferences.StartupOrientation
@@ -294,10 +295,11 @@ private fun SettingsSheetContent(
             }
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 4. Debug Log Viewer Section
-        DebugLogViewerCard()
+        // 4. Debug Log Viewer Section (debug builds only)
+        if (BuildConfig.DEBUG) {
+            Spacer(modifier = Modifier.height(16.dp))
+            DebugLogViewerCard()
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 

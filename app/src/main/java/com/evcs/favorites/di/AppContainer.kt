@@ -3,9 +3,9 @@ package com.evcs.favorites.di
 import android.content.Context
 import com.evcs.favorites.data.api.EvcsApiClient
 import com.evcs.favorites.data.auth.AuthService
-import com.evcs.favorites.data.auth.EncryptedSharedPrefsStorage
 import com.evcs.favorites.data.auth.FirebaseAuthManager
 import com.evcs.favorites.data.auth.InMemorySessionStorage
+import com.evcs.favorites.data.auth.KeystoreAesGcmStorage
 import com.evcs.favorites.data.auth.PlainSharedPrefsStorage
 import com.evcs.favorites.data.auth.SessionManager
 import com.evcs.favorites.data.model.Station
@@ -98,7 +98,7 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
 
     override val evcsRepository: EvcsRepository by lazy {
         val cacheStorage = context?.let { PlainSharedPrefsStorage.getInstance(it) }
-        val legacyStorage = context?.let { EncryptedSharedPrefsStorage.getInstance(it) }
+        val legacyStorage = context?.let { KeystoreAesGcmStorage.getInstance(it) }
         EvcsRepository(
             apiClient = evcsApiClient,
             cacheStorage = cacheStorage,

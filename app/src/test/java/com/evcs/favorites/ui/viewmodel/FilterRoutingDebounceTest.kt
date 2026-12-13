@@ -20,12 +20,16 @@ import com.evcs.favorites.domain.location.LocationService
 import com.evcs.favorites.domain.model.DcWattageTier
 import com.evcs.favorites.domain.model.SmartFilterMode
 import com.evcs.favorites.domain.model.WattageOption
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -57,7 +61,9 @@ class FilterRoutingDebounceTest {
     private lateinit var fakeRepository: FakeEvcsRepository
     private lateinit var fakeLocationService: FakeLocationService
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount = 0
         var lastDestinations: List<RoutingDestination> = emptyList()
 
@@ -77,6 +83,16 @@ class FilterRoutingDebounceTest {
                     engineUsed = RoutingEngineType.OSRM
                 )
             }
+        }
+
+        override suspend fun calculateRoutes(
+            originLat: Double,
+            originLng: Double,
+            destinations: List<RoutingDestination>,
+            settings: RoutingSettings,
+            forceRefresh: Boolean
+        ): Map<String, DrivingMetrics> {
+            return calculateRoutes(originLat, originLng, destinations, settings)
         }
     }
 
@@ -101,20 +117,26 @@ class FilterRoutingDebounceTest {
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(testDispatcher)
         sessionStorage = InMemorySessionStorage()
         sessionManager = SessionManager(sessionStorage).apply {
             authCookie = "valid_cookie"
             phpSessionId = "sess_123"
         }
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(testDispatcher)
         fakeRepository = FakeEvcsRepository(sessionStorage)
         fakeLocationService = FakeLocationService().apply {
-            locationToReturn = Location("gps").apply {
-                latitude = 10.7769
-                longitude = 106.7009
+            locationToReturn = object : Location("gps") {
+                override fun getLatitude(): Double = 10.7769
+                override fun getLongitude(): Double = 106.7009
             }
         }
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
     }
 
     private fun createTestStations(): List<Station> {
@@ -182,6 +204,22 @@ class FilterRoutingDebounceTest {
         stations: List<Station> = createTestStations()
     ): NearbyViewModel {
         fakeRepository.stationsToReturn = stations
+        val fakeHereClient = object : com.evcs.favorites.data.network.here.HereEvApiClient() {
+            override suspend fun fetchNearbyAvailableAcStations(
+                latitude: Double,
+                longitude: Double,
+                radiusMeters: Int,
+                maxLimit: Int,
+                nameResolver: com.evcs.favorites.focus.EvcsStationNameResolver?
+            ): Result<List<Station>> {
+                val acStations = stations.filter { st ->
+                    !st.depotStatus.equals("Maintaining", ignoreCase = true) &&
+                        !st.depotStatus.equals("OutOfService", ignoreCase = true) &&
+                        st.powers.any { p -> (p.typeWatts in 11_000L..22_000L && p.typeWatts != 20_000L) && p.availablePlugs > 0 }
+                }
+                return Result.success(acStations.take(maxLimit))
+            }
+        }
         return NearbyViewModel(
             repository = fakeRepository,
             sessionManager = sessionManager,
@@ -190,6 +228,7 @@ class FilterRoutingDebounceTest {
             routingCoordinator = fakeCoordinator,
             filterPreferences = NearbyFilterPreferences(sessionStorage),
             smartFilterPreferences = SmartFilterPreferences(sessionStorage),
+            hereEvApiClient = fakeHereClient,
             dispatcher = testDispatcher,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,

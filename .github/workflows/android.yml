@@ -9,18 +9,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.2.2
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -51,21 +55,28 @@ jobs:
           echo "Latest tag on GitHub: '$LATEST_TAG'"
 
           if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "null" ]; then
+            MAJOR=1
+            NEW_MINOR=0
             NEW_TAG="v1.0"
           else
             CLEAN_VER="${LATEST_TAG#v}"
             MAJOR=$(echo "$CLEAN_VER" | cut -d. -f1)
             MINOR=$(echo "$CLEAN_VER" | cut -d. -f2)
 
-            MAJOR=${MAJOR:-1}
-            MINOR=${MINOR:-0}
+            MAJOR=$((10#${MAJOR:-1}))
+            MINOR=$((10#${MINOR:-0}))
 
-            NEW_MINOR=$((MINOR + 1))
+            NEW_MINOR=$((10#$MINOR + 1))
             NEW_TAG="v${MAJOR}.${NEW_MINOR}"
           fi
 
+          APP_VERSION_NAME="${NEW_TAG#v}"
+          APP_VERSION_CODE=$(( MAJOR * 10000 + NEW_MINOR * 100 + ${GITHUB_RUN_NUMBER:-1} ))
+
           echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
-          echo "Calculated New Version: $NEW_TAG"
+          echo "APP_VERSION_NAME=$APP_VERSION_NAME" >> $GITHUB_ENV
+          echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> $GITHUB_ENV
+          echo "Calculated New Version: $NEW_TAG (versionCode=$APP_VERSION_CODE, versionName=$APP_VERSION_NAME)"
 
       # Khôi phục google-services.json nếu có
       - name: Restore google-services.json
@@ -90,25 +101,37 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      # 4. Build & Ký số APK
+      # Mandatory Unit Tests & Release Lint Gate
+      - name: Run Unit Tests & Lint
+        timeout-minutes: 10
+        run: ./gradlew :app:testDebugUnitTest :app:lintRelease --console=plain --stacktrace
+
+      # 4. Build & Ký số APK (Fail-fast nếu thiếu keystore hoặc secrets)
       - name: Build & Sign Release APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EVCS_HMAC_SECRET: ${{ secrets.EVCS_HMAC_SECRET }}
+          HERE_EXTRACTED_API_KEY: ${{ secrets.HERE_EXTRACTED_API_KEY }}
+          EVCS_SEARCH_TOKEN: ${{ secrets.EVCS_SEARCH_TOKEN }}
+          HERE_OAUTH_KEY_ID: ${{ secrets.HERE_OAUTH_KEY_ID }}
+          HERE_OAUTH_KEY_SECRET: ${{ secrets.HERE_OAUTH_KEY_SECRET }}
         run: |
-          if [ -f app/release-keystore.jks ] && [ -n "$STORE_PASSWORD" ]; then
-            echo "Building and signing release APK..."
-            ./gradlew :app:assembleRelease \
-              -Pandroid.injected.signing.store.file=$(pwd)/app/release-keystore.jks \
-              -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
-              --stacktrace
-          else
-            echo "Keystore not provided or incomplete password, building release with default configuration..."
-            ./gradlew :app:assembleRelease --stacktrace
+          if [ ! -f app/release-keystore.jks ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Error: Release keystore or signing secrets (STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are missing!"
+            exit 1
           fi
+
+          echo "Building and signing release APK (versionCode=$APP_VERSION_CODE, versionName=$APP_VERSION_NAME)..."
+          ./gradlew :app:assembleRelease \
+            -PappVersionCode="$APP_VERSION_CODE" \
+            -PappVersionName="$APP_VERSION_NAME" \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
+            -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+            --stacktrace
 
       # 5. Đổi tên APK theo chuẩn <slugified-app-name>-<version>.apk
       - name: Rename Output APK
@@ -129,9 +152,20 @@ jobs:
           echo "FINAL_APK_NAME=$FINAL_APK_NAME" >> $GITHUB_ENV
           echo "Renamed APK to: $FINAL_APK_NAME"
 
+      - name: Verify Release APK Signature
+        run: |
+          BUILD_TOOLS_VERSION=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          CERT_INFO=$("$APKSIGNER" verify --print-certs "$FINAL_APK_PATH")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "Error: Release APK is signed with Android Debug certificate!"
+            exit 1
+          fi
+
       # 5. Upload APK lên GitHub Release
       - name: Create GitHub Release and Upload APK
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.6.2
         with:
           tag_name: ${{ env.NEW_TAG }}
           name: Release ${{ env.NEW_TAG }}

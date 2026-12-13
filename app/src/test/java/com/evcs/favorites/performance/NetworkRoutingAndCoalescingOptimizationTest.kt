@@ -193,7 +193,8 @@ class NetworkRoutingAndCoalescingOptimizationTest {
             override suspend fun searchStations(
                 latitude: Double,
                 longitude: Double,
-                token: String
+                token: String,
+                wattageTypes: List<String>?
             ): Result<List<SearchStationRaw>> {
                 searchExecutions.incrementAndGet()
                 delay(120L) // Simulate network transit
@@ -202,6 +203,7 @@ class NetworkRoutingAndCoalescingOptimizationTest {
                         SearchStationRaw(
                             id = "STATION_TEST",
                             stationName = "VinFast Near Hoan Kiem",
+                            evse = "VinFast",
                             latitude = 21.0285,
                             longitude = 105.8542
                         )

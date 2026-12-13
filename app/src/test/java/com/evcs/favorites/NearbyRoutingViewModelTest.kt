@@ -79,7 +79,9 @@ class NearbyRoutingViewModelTest {
     }
 
     // Fake Routing Coordinator
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount: Int = 0
         var lastOriginLat: Double? = null
         var lastOriginLng: Double? = null
@@ -109,6 +111,16 @@ class NearbyRoutingViewModelTest {
             lastDestinations = destinations
             lastSettings = settings
             return metricsProvider(destinations)
+        }
+
+        override suspend fun calculateRoutes(
+            originLat: Double,
+            originLng: Double,
+            destinations: List<RoutingDestination>,
+            settings: RoutingSettings,
+            forceRefresh: Boolean
+        ): Map<String, DrivingMetrics> {
+            return calculateRoutes(originLat, originLng, destinations, settings)
         }
     }
 
@@ -224,7 +236,7 @@ class NearbyRoutingViewModelTest {
             permissionGranted = true
             locationToReturn = createMockLocation(21.0285, 105.8542)
         }
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(testDispatcher)
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
 
         viewModel = NearbyViewModel(
@@ -249,7 +261,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testInitialUiState() = runTest {
+    fun testInitialUiState() = runTest(testDispatcher) {
         val state = viewModel.uiState.value
         assertFalse(state.hasSearched)
         assertFalse(state.isLocating)
@@ -270,7 +282,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testScanNearbyStationsWithoutPermissionEmitsEvent() = runTest {
+    fun testScanNearbyStationsWithoutPermissionEmitsEvent() = runTest(testDispatcher) {
         fakeLocationService.permissionGranted = false
 
         viewModel.scanNearbyStations()
@@ -292,7 +304,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testScanNearbyStationsFullPipelineAndTop10Routing() = runTest {
+    fun testScanNearbyStationsFullPipelineAndTop10Routing() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -351,7 +363,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testStrictMax10DestinationsEnforcedEvenWith50Stations() = runTest {
+    fun testStrictMax10DestinationsEnforcedEvenWith50Stations() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -380,7 +392,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testToggleWattageFilterRecomputesTop10AndFreshRouting() = runTest {
+    fun testToggleWattageFilterRecomputesTop10AndFreshRouting() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -438,7 +450,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testUnauthenticatedToggleFavoriteEmitsShowLoginRequired() = runTest {
+    fun testUnauthenticatedToggleFavoriteEmitsShowLoginRequired() = runTest(testDispatcher) {
         sessionManager.authCookie = null // Unauthenticated user
 
         val station = createTestStation("st_test", "Trạm Vincom", 21.0285, 105.8542)
@@ -460,7 +472,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testAuthenticatedToggleFavoriteAddsAndRemovesFavorite() = runTest {
+    fun testAuthenticatedToggleFavoriteAddsAndRemovesFavorite() = runTest(testDispatcher) {
         sessionManager.authCookie = "valid_cookie_123"
 
         val station = createTestStation("st_landmark", "Trạm Landmark 81", 10.795, 106.721)
@@ -494,7 +506,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testRefreshUsesExistingGpsCoordinatesWhenValid() = runTest {
+    fun testRefreshUsesExistingGpsCoordinatesWhenValid() = runTest(testDispatcher) {
         val userLat = 21.0285
         val userLon = 105.8542
         fakeLocationService.locationToReturn = createMockLocation(userLat, userLon)
@@ -525,7 +537,7 @@ class NearbyRoutingViewModelTest {
     }
 
     @Test
-    fun testRefreshFallsBackToGpsWhenCoordinatesAreNull() = runTest {
+    fun testRefreshFallsBackToGpsWhenCoordinatesAreNull() = runTest(testDispatcher) {
         fakeLocationService.locationToReturn = createMockLocation(21.0285, 105.8542)
 
         // refresh called without prior search (coordinates are null)
@@ -541,7 +553,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testLocationErrorSetsErrorMessage() = runTest {
+    fun testLocationErrorSetsErrorMessage() = runTest(testDispatcher) {
         fakeLocationService.locationToReturn = null // Location acquisition failed
 
         viewModel.scanNearbyStations()
@@ -557,7 +569,7 @@ class NearbyRoutingViewModelTest {
     }
 
     @Test
-    fun testSearchApiErrorSetsErrorMessage() = runTest {
+    fun testSearchApiErrorSetsErrorMessage() = runTest(testDispatcher) {
         fakeLocationService.locationToReturn = createMockLocation(21.0285, 105.8542)
         fakeRepository.nearbyResult = Result.failure(IOException("Mạng không ổn định"))
 
@@ -577,7 +589,7 @@ class NearbyRoutingViewModelTest {
     // =============================================================
 
     @Test
-    fun testEmptyNearbyStationsHandledGracefully() = runTest {
+    fun testEmptyNearbyStationsHandledGracefully() = runTest(testDispatcher) {
         fakeLocationService.locationToReturn = createMockLocation(21.0285, 105.8542)
         fakeRepository.nearbyResult = Result.success(emptyList())
 

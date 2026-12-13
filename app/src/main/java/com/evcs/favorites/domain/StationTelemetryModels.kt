@@ -46,7 +46,9 @@ data class StationTelemetry(
     val free: Int = 0,
     val maintPorts: Int = 0,
     val depotMaint: Boolean = false,
-    val portsHtml: String? = null
+    val portsHtml: String? = null,
+    val hasLiveTelemetry: Boolean = true,
+    val isPartial: Boolean = false
 )
 
 /**

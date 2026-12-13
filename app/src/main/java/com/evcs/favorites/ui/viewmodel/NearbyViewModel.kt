@@ -18,6 +18,7 @@ import com.evcs.favorites.data.logging.DebugLogTag
 import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.data.network.here.HereEvApiClient
 import com.evcs.favorites.domain.filter.NearbyStationFilter
+import com.evcs.favorites.domain.location.DistanceCalculator
 import com.evcs.favorites.domain.location.LocationService
 import com.evcs.favorites.domain.photo.StationPhotoProvider
 import com.evcs.favorites.domain.model.CustomFilterConfig
@@ -269,81 +270,91 @@ class NearbyViewModel(
         dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
-            if (!locationService.hasLocationPermission()) {
-                _events.send(NearbyUiEvent.RequestLocationPermission)
-                return@launch
-            }
-
-            _uiState.update { it.copy(isLocating = true, errorMessage = null) }
-
-            val location = locationService.getFreshLocation()
-            if (location == null) {
-                _uiState.update {
-                    it.copy(
-                        isLocating = false,
-                        isSearching = false,
-                        isLoading = false,
-                        errorMessage = "Không thể lấy vị trí hiện tại. Vui lòng kiểm tra GPS và thử lại."
-                    )
-                }
-                return@launch
-            }
-
-            val lat = location.latitude
-            val lon = location.longitude
-
-            if (isAcModeActive()) {
-                _uiState.update {
-                    it.copy(
-                        isLocating = false,
-                        isSearching = false,
-                        userLatitude = lat,
-                        userLongitude = lon,
-                        hasSearched = true,
-                        isLoading = true,
-                        errorMessage = null
-                    )
-                }
-                executeAcHybridPipeline(lat, lon, triggerType = RefreshTriggerType.USER_REFRESH)
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isLocating = false,
-                        isSearching = true,
-                        isLoading = false,
-                        userLatitude = lat,
-                        userLongitude = lon,
-                        errorMessage = null
-                    )
+            try {
+                if (!locationService.hasLocationPermission()) {
+                    _events.send(NearbyUiEvent.RequestLocationPermission)
+                    return@launch
                 }
 
-                val searchResult = repository.searchNearbyVinFast(lat, lon)
-                if (searchResult.isFailure) {
+                _uiState.update { it.copy(isLocating = true, errorMessage = null) }
+
+                val location = locationService.getFreshLocation()
+                if (location == null) {
                     _uiState.update {
                         it.copy(
+                            isLocating = false,
                             isSearching = false,
-                            errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            isLoading = false,
+                            errorMessage = "Không thể lấy vị trí hiện tại. Vui lòng kiểm tra GPS và thử lại."
                         )
                     }
                     return@launch
                 }
 
-                val raw = searchResult.getOrThrow()
-                _uiState.update {
-                    it.copy(
+                val lat = location.latitude
+                val lon = location.longitude
+
+                if (isAcModeActive()) {
+                    _uiState.update {
+                        it.copy(
+                            isLocating = false,
+                            isSearching = false,
+                            userLatitude = lat,
+                            userLongitude = lon,
+                            hasSearched = true,
+                            isLoading = true,
+                            errorMessage = null
+                        )
+                    }
+                    executeAcHybridPipeline(lat, lon, triggerType = RefreshTriggerType.USER_REFRESH)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isLocating = false,
+                            isSearching = true,
+                            isLoading = false,
+                            userLatitude = lat,
+                            userLongitude = lon,
+                            errorMessage = null
+                        )
+                    }
+
+                    val searchResult = repository.searchNearbyVinFast(lat, lon)
+                    if (searchResult.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val raw = searchResult.getOrThrow()
+                    _uiState.update {
+                        it.copy(
+                            rawStations = raw,
+                            hasSearched = true,
+                            isSearching = false
+                        )
+                    }
+
+                    executeFilterAndRoutingPipeline(
                         rawStations = raw,
-                        hasSearched = true,
-                        isSearching = false
+                        userLat = lat,
+                        userLon = lon,
+                        selectedWattages = _uiState.value.selectedWattages,
+                        debounce = false
                     )
                 }
-
-                executeFilterAndRoutingPipeline(
-                    rawStations = raw,
-                    userLat = lat,
-                    userLon = lon,
-                    selectedWattages = _uiState.value.selectedWattages,
-                    debounce = false
-                )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isLocating = false,
+                        isSearching = false,
+                        isLoading = false
+                    )
+                }
             }
         }
         scanJob = job
@@ -364,7 +375,9 @@ class NearbyViewModel(
         }
         val newSelected = currentSelected.toSet()
         _uiState.update { it.copy(selectedWattages = newSelected) }
-        filterPrefs.saveSelectedWattages(newSelected)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.saveSelectedWattages(newSelected)
+        }
 
         val lat = _uiState.value.userLatitude
         val lon = _uiState.value.userLongitude
@@ -393,7 +406,9 @@ class NearbyViewModel(
     fun clearWattageFilters(): Job? {
         if (_uiState.value.selectedWattages.isEmpty()) return null
         _uiState.update { it.copy(selectedWattages = emptySet()) }
-        filterPrefs.clear()
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+        }
 
         val lat = _uiState.value.userLatitude
         val lon = _uiState.value.userLongitude
@@ -423,7 +438,6 @@ class NearbyViewModel(
     fun toggleAcFilter(): Job? {
         val isAcActive = _uiState.value.activeFilterMode == SmartFilterMode.AC
         val newMode = if (isAcActive) SmartFilterMode.NONE else SmartFilterMode.AC
-        filterPrefs.clear()
         _uiState.update {
             it.copy(
                 activeFilterMode = newMode,
@@ -432,8 +446,11 @@ class NearbyViewModel(
                 selectedWattages = emptySet()
             )
         }
-        smartFilterPrefs.saveActiveFilterMode(newMode)
-        smartFilterPrefs.saveSelectedDcTier(null)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveActiveFilterMode(newMode)
+            smartFilterPrefs.saveSelectedDcTier(null)
+        }
         return triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
     }
 
@@ -442,7 +459,6 @@ class NearbyViewModel(
      * without filtering until a tier is selected.
      */
     fun enterDcMode() {
-        filterPrefs.clear()
         _uiState.update {
             it.copy(
                 isDcSubFilterVisible = true,
@@ -451,8 +467,11 @@ class NearbyViewModel(
                 selectedWattages = emptySet()
             )
         }
-        smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.DC)
-        smartFilterPrefs.saveSelectedDcTier(null)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.DC)
+            smartFilterPrefs.saveSelectedDcTier(null)
+        }
         if (_uiState.value.rawStations.isNotEmpty()) {
             triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
         }
@@ -463,7 +482,6 @@ class NearbyViewModel(
      * sets activeFilterMode = NONE, and triggers pipeline with unfiltered stations.
      */
     fun exitDcMode(): Job? {
-        filterPrefs.clear()
         _uiState.update {
             it.copy(
                 isDcSubFilterVisible = false,
@@ -472,8 +490,11 @@ class NearbyViewModel(
                 selectedWattages = emptySet()
             )
         }
-        smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.NONE)
-        smartFilterPrefs.saveSelectedDcTier(null)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.NONE)
+            smartFilterPrefs.saveSelectedDcTier(null)
+        }
         return triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
     }
 
@@ -481,7 +502,6 @@ class NearbyViewModel(
      * Selects DC wattage tier, updates preferences, and triggers filter pipeline.
      */
     fun selectDcTier(tier: DcWattageTier): Job? {
-        filterPrefs.clear()
         _uiState.update {
             it.copy(
                 selectedDcTier = tier,
@@ -490,8 +510,11 @@ class NearbyViewModel(
                 selectedWattages = emptySet()
             )
         }
-        smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.DC)
-        smartFilterPrefs.saveSelectedDcTier(tier)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.DC)
+            smartFilterPrefs.saveSelectedDcTier(tier)
+        }
         return triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
     }
 
@@ -527,10 +550,6 @@ class NearbyViewModel(
      * Persists new custom configuration and directly applies CUSTOM mode.
      */
     fun saveAndApplyCustomFilter(config: CustomFilterConfig): Job? {
-        filterPrefs.clear()
-        smartFilterPrefs.saveCustomConfig(config)
-        smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.CUSTOM)
-        smartFilterPrefs.saveSelectedDcTier(null)
         _uiState.update {
             it.copy(
                 savedCustomConfig = config,
@@ -540,6 +559,12 @@ class NearbyViewModel(
                 showCustomConfigPrompt = false,
                 selectedWattages = emptySet()
             )
+        }
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveCustomConfig(config)
+            smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.CUSTOM)
+            smartFilterPrefs.saveSelectedDcTier(null)
         }
         return triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
     }
@@ -555,7 +580,6 @@ class NearbyViewModel(
      * Resets smart filter to NONE and refreshes pipeline.
      */
     fun clearSmartFilter(): Job? {
-        filterPrefs.clear()
         _uiState.update {
             it.copy(
                 activeFilterMode = SmartFilterMode.NONE,
@@ -564,8 +588,11 @@ class NearbyViewModel(
                 selectedWattages = emptySet()
             )
         }
-        smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.NONE)
-        smartFilterPrefs.saveSelectedDcTier(null)
+        viewModelScope.launch(ioDispatcher) {
+            filterPrefs.clear()
+            smartFilterPrefs.saveActiveFilterMode(SmartFilterMode.NONE)
+            smartFilterPrefs.saveSelectedDcTier(null)
+        }
         return triggerFilterPipeline(RefreshTriggerType.FILTER_CHANGE)
     }
 
@@ -661,6 +688,16 @@ class NearbyViewModel(
      * when EVCS is in cooldown), and updates the station list and driving routes.
      */
     fun onLocationUpdated(latitude: Double, longitude: Double): Job {
+        val prevLat = _uiState.value.userLatitude
+        val prevLon = _uiState.value.userLongitude
+        scanJob?.let { activeJob ->
+            if (activeJob.isActive && prevLat != null && prevLon != null) {
+                val movedMeters = DistanceCalculator.calculateDistanceMeters(prevLat, prevLon, latitude, longitude)
+                if (movedMeters < 20.0) {
+                    return activeJob
+                }
+            }
+        }
         scanJob?.cancel()
         routingJob?.cancel()
         routingDebounceJob?.cancel()
@@ -669,59 +706,69 @@ class NearbyViewModel(
         dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
-            if (isAcModeActive()) {
-                _uiState.update {
-                    it.copy(
-                        userLatitude = latitude,
-                        userLongitude = longitude,
-                        isLocating = false,
-                        isSearching = false,
-                        hasSearched = true,
-                        isLoading = true,
-                        errorMessage = null
-                    )
-                }
-                executeAcHybridPipeline(latitude, longitude, triggerType = RefreshTriggerType.PASSIVE_BACKGROUND)
-            } else {
-                _uiState.update {
-                    it.copy(
-                        userLatitude = latitude,
-                        userLongitude = longitude,
-                        isLocating = false,
-                        isSearching = true,
-                        isLoading = false,
-                        errorMessage = null
-                    )
-                }
-
-                val searchResult = repository.searchNearbyVinFast(latitude, longitude)
-                if (searchResult.isFailure) {
+            try {
+                if (isAcModeActive()) {
                     _uiState.update {
                         it.copy(
+                            userLatitude = latitude,
+                            userLongitude = longitude,
+                            isLocating = false,
                             isSearching = false,
-                            errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            hasSearched = true,
+                            isLoading = true,
+                            errorMessage = null
                         )
                     }
-                    return@launch
-                }
+                    executeAcHybridPipeline(latitude, longitude, triggerType = RefreshTriggerType.PASSIVE_BACKGROUND)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userLatitude = latitude,
+                            userLongitude = longitude,
+                            isLocating = false,
+                            isSearching = true,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
 
-                val raw = searchResult.getOrThrow()
-                _uiState.update {
-                    it.copy(
+                    val searchResult = repository.searchNearbyVinFast(latitude, longitude)
+                    if (searchResult.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val raw = searchResult.getOrThrow()
+                    _uiState.update {
+                        it.copy(
+                            rawStations = raw,
+                            hasSearched = true,
+                            isSearching = false
+                        )
+                    }
+
+                    executeFilterAndRoutingPipeline(
                         rawStations = raw,
-                        hasSearched = true,
-                        isSearching = false
+                        userLat = latitude,
+                        userLon = longitude,
+                        selectedWattages = _uiState.value.selectedWattages,
+                        debounce = false,
+                        triggerType = RefreshTriggerType.PASSIVE_BACKGROUND
                     )
                 }
-
-                executeFilterAndRoutingPipeline(
-                    rawStations = raw,
-                    userLat = latitude,
-                    userLon = longitude,
-                    selectedWattages = _uiState.value.selectedWattages,
-                    debounce = false,
-                    triggerType = RefreshTriggerType.PASSIVE_BACKGROUND
-                )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isLocating = false,
+                        isSearching = false,
+                        isLoading = false
+                    )
+                }
             }
         }
         scanJob = job
@@ -750,82 +797,92 @@ class NearbyViewModel(
         dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
-            if (!locationService.hasLocationPermission()) {
-                _events.send(NearbyUiEvent.RequestLocationPermission)
-                return@launch
-            }
-
-            _uiState.update { it.copy(isLocating = true, errorMessage = null) }
-
-            val location = locationService.getFreshLocation()
-            if (location == null) {
-                _uiState.update {
-                    it.copy(
-                        isLocating = false,
-                        isSearching = false,
-                        isLoading = false,
-                        errorMessage = "Không thể lấy vị trí hiện tại. Vui lòng kiểm tra GPS và thử lại."
-                    )
-                }
-                return@launch
-            }
-
-            val newLat = location.latitude
-            val newLon = location.longitude
-
-            if (isAcModeActive()) {
-                _uiState.update {
-                    it.copy(
-                        userLatitude = newLat,
-                        userLongitude = newLon,
-                        isLocating = false,
-                        isSearching = false,
-                        hasSearched = true,
-                        isLoading = true,
-                        errorMessage = null
-                    )
-                }
-                executeAcHybridPipeline(newLat, newLon, triggerType = triggerType)
-            } else {
-                _uiState.update {
-                    it.copy(
-                        userLatitude = newLat,
-                        userLongitude = newLon,
-                        isLocating = false,
-                        isSearching = true,
-                        isLoading = false,
-                        errorMessage = null
-                    )
+            try {
+                if (!locationService.hasLocationPermission()) {
+                    _events.send(NearbyUiEvent.RequestLocationPermission)
+                    return@launch
                 }
 
-                val searchResult = repository.searchNearbyVinFast(newLat, newLon)
-                if (searchResult.isFailure) {
+                _uiState.update { it.copy(isLocating = true, errorMessage = null) }
+
+                val location = locationService.getFreshLocation()
+                if (location == null) {
                     _uiState.update {
                         it.copy(
+                            isLocating = false,
                             isSearching = false,
-                            errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            isLoading = false,
+                            errorMessage = "Không thể lấy vị trí hiện tại. Vui lòng kiểm tra GPS và thử lại."
                         )
                     }
                     return@launch
                 }
 
-                val raw = searchResult.getOrThrow()
-                _uiState.update {
-                    it.copy(
+                val newLat = location.latitude
+                val newLon = location.longitude
+
+                if (isAcModeActive()) {
+                    _uiState.update {
+                        it.copy(
+                            userLatitude = newLat,
+                            userLongitude = newLon,
+                            isLocating = false,
+                            isSearching = false,
+                            hasSearched = true,
+                            isLoading = true,
+                            errorMessage = null
+                        )
+                    }
+                    executeAcHybridPipeline(newLat, newLon, triggerType = triggerType)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userLatitude = newLat,
+                            userLongitude = newLon,
+                            isLocating = false,
+                            isSearching = true,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+
+                    val searchResult = repository.searchNearbyVinFast(newLat, newLon)
+                    if (searchResult.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val raw = searchResult.getOrThrow()
+                    _uiState.update {
+                        it.copy(
+                            rawStations = raw,
+                            hasSearched = true,
+                            isSearching = false
+                        )
+                    }
+
+                    executeFilterAndRoutingPipeline(
                         rawStations = raw,
-                        hasSearched = true,
-                        isSearching = false
+                        userLat = newLat,
+                        userLon = newLon,
+                        selectedWattages = _uiState.value.selectedWattages,
+                        debounce = false,
+                        triggerType = triggerType
                     )
                 }
-
-                executeFilterAndRoutingPipeline(
-                    rawStations = raw,
-                    userLat = newLat,
-                    userLon = newLon,
-                    selectedWattages = _uiState.value.selectedWattages,
-                    debounce = false,
-                    triggerType = triggerType
-                )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isLocating = false,
+                        isSearching = false,
+                        isLoading = false
+                    )
+                }
             }
         }
         scanJob = job
@@ -866,36 +923,47 @@ class NearbyViewModel(
         routingDebounceJob?.cancel()
         val job = viewModelScope.launch(dispatcher) {
             _uiState.update { it.copy(isRoutingLoading = true) }
-
-            val destinations = top10.take(10).map { station ->
-                RoutingDestination(
-                    id = station.id,
-                    latitude = station.latitude,
-                    longitude = station.longitude
-                )
-            }
-
-            val metrics = withContext(ioDispatcher) {
-                routingCoordinator.calculateRoutes(
-                    originLat = lat,
-                    originLng = lon,
-                    destinations = destinations,
-                    settings = settings,
-                    forceRefresh = true
-                )
-            }
-
-            _uiState.update { state ->
-                val routedTop10 = state.top10DisplayStations.map { station ->
-                    val m = metrics[station.id]
-                    if (m != null) station.copy(drivingMetrics = m) else station
+            try {
+                val destinations = top10.take(10).map { station ->
+                    RoutingDestination(
+                        id = station.id,
+                        latitude = station.latitude,
+                        longitude = station.longitude
+                    )
                 }
-                val sortedRoutedTop10 = NearbyStationFilter.sortByDrivingDistance(routedTop10)
-                state.copy(
-                    top10DisplayStations = sortedRoutedTop10,
-                    routingMetrics = metrics,
-                    isRoutingLoading = false
+
+                val metrics = withContext(ioDispatcher) {
+                    routingCoordinator.calculateRoutes(
+                        originLat = lat,
+                        originLng = lon,
+                        destinations = destinations,
+                        settings = settings,
+                        forceRefresh = true
+                    )
+                }
+
+                _uiState.update { state ->
+                    val routedTop10 = state.top10DisplayStations.map { station ->
+                        val m = metrics[station.id]
+                        if (m != null) station.copy(drivingMetrics = m) else station
+                    }
+                    val sortedRoutedTop10 = NearbyStationFilter.sortByDrivingDistance(routedTop10)
+                    state.copy(
+                        top10DisplayStations = sortedRoutedTop10,
+                        routingMetrics = metrics,
+                        isRoutingLoading = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppDebugLogger.log(
+                    tag = DebugLogTag.ROUTING,
+                    level = DebugLogLevel.WARN,
+                    message = "Routing recalculation error: ${e.message}"
                 )
+            } finally {
+                _uiState.update { it.copy(isRoutingLoading = false) }
             }
         }
         routingJob = job
@@ -913,6 +981,10 @@ class NearbyViewModel(
      * Re-runs the filtering and routing pipeline using current state.
      */
     private fun triggerFilterPipeline(triggerType: RefreshTriggerType = RefreshTriggerType.FILTER_CHANGE): Job? {
+        routingJob?.cancel()
+        routingDebounceJob?.cancel()
+        _uiState.update { it.copy(isRoutingLoading = false) }
+
         val lat = _uiState.value.userLatitude
         val lon = _uiState.value.userLongitude
         val raw = _uiState.value.rawStations
@@ -922,10 +994,8 @@ class NearbyViewModel(
                 acDiscoveryJob?.cancel()
                 acEnrichmentJob?.cancel()
                 dcNameEnrichmentJob?.cancel()
-                routingJob?.cancel()
-                routingDebounceJob?.cancel()
 
-                _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                _uiState.update { it.copy(isLoading = true, isRoutingLoading = false, errorMessage = null) }
 
                 val job = viewModelScope.launch(dispatcher) {
                     executeAcHybridPipeline(lat, lon, triggerType = triggerType)
@@ -943,7 +1013,6 @@ class NearbyViewModel(
         _uiState.update { it.copy(isLoading = false) }
 
         if (raw.isNotEmpty()) {
-            routingJob?.cancel()
             val job = viewModelScope.launch(dispatcher) {
                 executeFilterAndRoutingPipeline(
                     rawStations = raw,
@@ -957,33 +1026,36 @@ class NearbyViewModel(
             return job
         } else if (lat != null && lon != null && _uiState.value.hasSearched) {
             // In case initial scan was performed in AC mode and rawStations is empty, fetch from repository
-            routingJob?.cancel()
             val job = viewModelScope.launch(dispatcher) {
-                _uiState.update { it.copy(isSearching = true, errorMessage = null) }
-                val searchResult = repository.searchNearbyVinFast(lat, lon)
-                if (searchResult.isFailure) {
+                try {
+                    _uiState.update { it.copy(isSearching = true, errorMessage = null) }
+                    val searchResult = repository.searchNearbyVinFast(lat, lon)
+                    if (searchResult.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            )
+                        }
+                        return@launch
+                    }
+                    val fetchedRaw = searchResult.getOrThrow()
                     _uiState.update {
                         it.copy(
-                            isSearching = false,
-                            errorMessage = searchResult.exceptionOrNull()?.message ?: "Lỗi tải trạm sạc quanh đây"
+                            rawStations = fetchedRaw,
+                            isSearching = false
                         )
                     }
-                    return@launch
-                }
-                val fetchedRaw = searchResult.getOrThrow()
-                _uiState.update {
-                    it.copy(
+                    executeFilterAndRoutingPipeline(
                         rawStations = fetchedRaw,
-                        isSearching = false
+                        userLat = lat,
+                        userLon = lon,
+                        selectedWattages = _uiState.value.selectedWattages,
+                        triggerType = triggerType
                     )
+                } finally {
+                    _uiState.update { it.copy(isSearching = false) }
                 }
-                executeFilterAndRoutingPipeline(
-                    rawStations = fetchedRaw,
-                    userLat = lat,
-                    userLon = lon,
-                    selectedWattages = _uiState.value.selectedWattages,
-                    triggerType = triggerType
-                )
             }
             routingJob = job
             return job
@@ -1056,6 +1128,7 @@ class NearbyViewModel(
                     isLoading = false,
                     isSearching = false,
                     isLocating = false,
+                    isRoutingLoading = false,
                     lastRefreshTimestamp = refreshTimestamp,
                     errorMessage = null
                 )
@@ -1143,6 +1216,8 @@ class NearbyViewModel(
                                 level = DebugLogLevel.WARN,
                                 message = "Routing calculation error in AC flow: ${e.message}"
                             )
+                        } finally {
+                            _uiState.update { it.copy(isRoutingLoading = false) }
                         }
                     }
 
@@ -1316,26 +1391,38 @@ class NearbyViewModel(
         }
 
         suspend fun calculateAndApplyRoutes() {
-            val metrics = withContext(ioDispatcher) {
-                routingCoordinator.calculateRoutes(
-                    originLat = userLat,
-                    originLng = userLon,
-                    destinations = destinations,
-                    settings = prefsManager.settings.value,
-                    forceRefresh = isUserRefresh
-                )
-            }
-            _uiState.update { state ->
-                val routedTop10 = state.top10DisplayStations.map { station ->
-                    val m = metrics[station.id]
-                    if (m != null) station.copy(drivingMetrics = m) else station
+            try {
+                val metrics = withContext(ioDispatcher) {
+                    routingCoordinator.calculateRoutes(
+                        originLat = userLat,
+                        originLng = userLon,
+                        destinations = destinations,
+                        settings = prefsManager.settings.value,
+                        forceRefresh = isUserRefresh
+                    )
                 }
-                val sorted = NearbyStationFilter.sortByDrivingDistance(routedTop10)
-                state.copy(
-                    top10DisplayStations = sorted,
-                    routingMetrics = metrics,
-                    isRoutingLoading = false
+                _uiState.update { state ->
+                    val routedTop10 = state.top10DisplayStations.map { station ->
+                        val m = metrics[station.id]
+                        if (m != null) station.copy(drivingMetrics = m) else station
+                    }
+                    val sorted = NearbyStationFilter.sortByDrivingDistance(routedTop10)
+                    state.copy(
+                        top10DisplayStations = sorted,
+                        routingMetrics = metrics,
+                        isRoutingLoading = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppDebugLogger.log(
+                    tag = DebugLogTag.ROUTING,
+                    level = DebugLogLevel.WARN,
+                    message = "Routing calculation error in DC flow: ${e.message}"
                 )
+            } finally {
+                _uiState.update { it.copy(isRoutingLoading = false) }
             }
         }
 

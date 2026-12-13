@@ -79,7 +79,7 @@ class StationDetailPortHeroStreamlineTest {
         val normalBadge = NativeStationDetailSheetHelper.resolvePortBadge(normalPort, "Normal")
         assertEquals(
             "Port badge must clearly state power and vacancy without needing an extra section header",
-            "60kW: Trống 1/2 cổng",
+            "60kW  1/2",
             normalBadge.label
         )
 
@@ -92,7 +92,7 @@ class StationDetailPortHeroStreamlineTest {
         val fullBadge = NativeStationDetailSheetHelper.resolvePortBadge(fullPort, "Normal")
         assertEquals(
             "Full port badge must clearly indicate 0 available slots",
-            "150kW: Hết chỗ (0/2)",
+            "150kW  0/2",
             fullBadge.label
         )
     }

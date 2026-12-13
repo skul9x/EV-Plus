@@ -289,9 +289,10 @@ class EvcsTelemetryRepositoryAndStatsEngineTest {
         val recorded = mockWebServer.takeRequest(2, TimeUnit.SECONDS)
         assertNotNull(recorded)
         assertEquals("/update", recorded!!.path)
-        assertEquals("api_token_live", recorded.getHeader("x-t"))
+        assertNull("Legacy x-t header must NOT be sent on /update", recorded.getHeader("x-t"))
+        assertTrue(recorded.getHeader("Content-Type")?.startsWith("text/plain") == true)
         val body = recorded.body.readUtf8()
-        assertEquals("""{"a":"st_456","b":3}""", body)
+        assertEquals("""{"t":"api_token_live","a":"st_456","b":3,"p":{},"u":""}""", body)
     }
 
     // =========================================================================
@@ -310,6 +311,7 @@ class EvcsTelemetryRepositoryAndStatsEngineTest {
         )
         val repository = EvcsTelemetryRepository(dataSource, ioDispatcher = testDispatcher)
 
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         val result = repository.fetch24hHistory("station_test", "api_token_test")
         assertTrue(result.isSuccess)
         val points = result.getOrThrow()

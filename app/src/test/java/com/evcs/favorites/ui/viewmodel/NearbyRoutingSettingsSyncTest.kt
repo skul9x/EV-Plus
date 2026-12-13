@@ -64,7 +64,9 @@ class NearbyRoutingSettingsSyncTest {
     }
 
     // Fake Routing Coordinator
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
+    ) : MultiTierRoutingCoordinator(ioDispatcher = ioDispatcher) {
         var callCount: Int = 0
         var lastOriginLat: Double? = null
         var lastOriginLng: Double? = null
@@ -172,7 +174,7 @@ class NearbyRoutingSettingsSyncTest {
             permissionGranted = true
             locationToReturn = createMockLocation(21.0285, 105.8542)
         }
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(testDispatcher)
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
 
         viewModel = NearbyViewModel(
