@@ -202,6 +202,8 @@ class NearbyViewModel(
     var acEnrichmentJob: Job? = null
         private set
 
+    private var dcNameEnrichmentJob: Job? = null
+
     /**
      * Checks if the active filter represents AC charging mode:
      * either SmartFilterMode.AC or QuickChipOption.AC in CustomFilterMode.QUICK_CHIP.
@@ -264,6 +266,7 @@ class NearbyViewModel(
         routingDebounceJob?.cancel()
         acDiscoveryJob?.cancel()
         acEnrichmentJob?.cancel()
+        dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
             if (!locationService.hasLocationPermission()) {
@@ -663,6 +666,7 @@ class NearbyViewModel(
         routingDebounceJob?.cancel()
         acDiscoveryJob?.cancel()
         acEnrichmentJob?.cancel()
+        dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
             if (isAcModeActive()) {
@@ -743,6 +747,7 @@ class NearbyViewModel(
         routingDebounceJob?.cancel()
         acDiscoveryJob?.cancel()
         acEnrichmentJob?.cancel()
+        dcNameEnrichmentJob?.cancel()
 
         val job = viewModelScope.launch(dispatcher) {
             if (!locationService.hasLocationPermission()) {
@@ -880,16 +885,13 @@ class NearbyViewModel(
                 )
             }
 
-            val routedTop10 = top10.map { station ->
-                val m = metrics[station.id]
-                if (m != null) station.copy(drivingMetrics = m) else station
-            }
-            val sortedRoutedTop10 = withContext(defaultDispatcher) {
-                NearbyStationFilter.sortByDrivingDistance(routedTop10)
-            }
-
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val routedTop10 = state.top10DisplayStations.map { station ->
+                    val m = metrics[station.id]
+                    if (m != null) station.copy(drivingMetrics = m) else station
+                }
+                val sortedRoutedTop10 = NearbyStationFilter.sortByDrivingDistance(routedTop10)
+                state.copy(
                     top10DisplayStations = sortedRoutedTop10,
                     routingMetrics = metrics,
                     isRoutingLoading = false
@@ -919,6 +921,7 @@ class NearbyViewModel(
             if (lat != null && lon != null) {
                 acDiscoveryJob?.cancel()
                 acEnrichmentJob?.cancel()
+                dcNameEnrichmentJob?.cancel()
                 routingJob?.cancel()
                 routingDebounceJob?.cancel()
 
@@ -936,6 +939,7 @@ class NearbyViewModel(
         // Non-AC mode: cancel any pending AC hybrid jobs
         acDiscoveryJob?.cancel()
         acEnrichmentJob?.cancel()
+        dcNameEnrichmentJob?.cancel()
         _uiState.update { it.copy(isLoading = false) }
 
         if (raw.isNotEmpty()) {
@@ -1006,6 +1010,7 @@ class NearbyViewModel(
     ) {
         try {
             acEnrichmentJob?.cancel()
+            dcNameEnrichmentJob?.cancel()
             routingDebounceJob?.cancel()
 
             val result = withContext(ioDispatcher) {
@@ -1118,15 +1123,13 @@ class NearbyViewModel(
                                     forceRefresh = isUserRefresh
                                 )
                             }
-                            val routedTop10 = _uiState.value.top10DisplayStations.map { station ->
-                                val m = metrics[station.id]
-                                if (m != null) station.copy(drivingMetrics = m) else station
-                            }
-                            val sorted = withContext(defaultDispatcher) {
-                                NearbyStationFilter.sortByDrivingDistance(routedTop10)
-                            }
-                            _uiState.update {
-                                it.copy(
+                            _uiState.update { state ->
+                                val routedTop10 = state.top10DisplayStations.map { station ->
+                                    val m = metrics[station.id]
+                                    if (m != null) station.copy(drivingMetrics = m) else station
+                                }
+                                val sorted = NearbyStationFilter.sortByDrivingDistance(routedTop10)
+                                state.copy(
                                     top10DisplayStations = sorted,
                                     routingMetrics = metrics,
                                     isRoutingLoading = false
@@ -1155,6 +1158,7 @@ class NearbyViewModel(
             }
         } catch (e: CancellationException) {
             acEnrichmentJob?.cancel()
+            dcNameEnrichmentJob?.cancel()
             routingDebounceJob?.cancel()
             throw e
         } catch (e: Exception) {
@@ -1181,6 +1185,8 @@ class NearbyViewModel(
         debounce: Boolean = true,
         triggerType: RefreshTriggerType = RefreshTriggerType.PASSIVE_BACKGROUND
     ) {
+        dcNameEnrichmentJob?.cancel()
+
         val currentMode = _uiState.value.activeFilterMode
         val currentDcTier = _uiState.value.selectedDcTier
         val currentCustomConfig = _uiState.value.savedCustomConfig ?: smartFilterPrefs.getCustomConfig()
@@ -1208,6 +1214,7 @@ class NearbyViewModel(
         }
 
         if (top10.isEmpty()) {
+            dcNameEnrichmentJob?.cancel()
             routingDebounceJob?.cancel()
             _uiState.update {
                 it.copy(
@@ -1223,10 +1230,26 @@ class NearbyViewModel(
         val isScrollTrigger = triggerType == RefreshTriggerType.USER_REFRESH || triggerType == RefreshTriggerType.FILTER_CHANGE
         val refreshTimestamp = if (isScrollTrigger) System.currentTimeMillis() else _uiState.value.lastRefreshTimestamp
 
-        // 3. Immediately show Top 10 with Haversine distance while routing computes
-        _uiState.update {
-            it.copy(
-                top10DisplayStations = top10,
+        // 3. Stage 1: Zero-latency disk/memory cache hydration and immediate Top 10 emit
+        val hydratedTop10 = top10.map { station ->
+            nameResolver?.resolveStationSync(station) ?: station
+        }
+        val hydratedNamesById = hydratedTop10
+            .filter { !EvcsStationNameResolver.needsEvcsNameEnrichment(it) }
+            .associate { it.id.trim().lowercase() to it.name }
+
+        _uiState.update { state ->
+            val updatedRaw = if (hydratedNamesById.isNotEmpty()) {
+                state.rawStations.map { st ->
+                    val newName = hydratedNamesById[st.id.trim().lowercase()]
+                    if (newName != null && newName != st.name) st.copy(name = newName) else st
+                }
+            } else {
+                state.rawStations
+            }
+            state.copy(
+                top10DisplayStations = hydratedTop10,
+                rawStations = updatedRaw,
                 isRoutingLoading = true,
                 lastRefreshTimestamp = refreshTimestamp
             )
@@ -1236,10 +1259,55 @@ class NearbyViewModel(
             _events.send(NearbyUiEvent.ScrollToTop(refreshTimestamp))
         }
 
+        // Stage 2: Progressive background HTML name enrichment for HERE address-fallback stations
+        val stationsNeedingNames = hydratedTop10.filter { EvcsStationNameResolver.needsEvcsNameEnrichment(it) }
+        val resolver = nameResolver
+        if (resolver != null && stationsNeedingNames.isNotEmpty()) {
+            dcNameEnrichmentJob = viewModelScope.launch(dispatcher) {
+                try {
+                    val resolvedStations = withContext(ioDispatcher) {
+                        resolver.resolveStationNamesBatch(stationsNeedingNames)
+                    }
+                    val resolvedNameMap = resolvedStations
+                        .filter { !EvcsStationNameResolver.needsEvcsNameEnrichment(it) && it.name.isNotBlank() }
+                        .associate { it.id.trim().lowercase() to it.name }
+                    if (resolvedNameMap.isNotEmpty()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                top10DisplayStations = state.top10DisplayStations.map { st ->
+                                    val newName = resolvedNameMap[st.id.trim().lowercase()]
+                                    if (newName != null && newName != st.name) st.copy(name = newName) else st
+                                },
+                                rawStations = state.rawStations.map { st ->
+                                    val newName = resolvedNameMap[st.id.trim().lowercase()]
+                                    if (newName != null && newName != st.name) st.copy(name = newName) else st
+                                }
+                            )
+                        }
+                        val activeDetail = stationDetailCoordinator.stationDetailState.value.station
+                        if (activeDetail != null) {
+                            val updatedName = resolvedNameMap[activeDetail.id.trim().lowercase()]
+                            if (updatedName != null && updatedName != activeDetail.name) {
+                                stationDetailCoordinator.updateStation(activeDetail.copy(name = updatedName))
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppDebugLogger.log(
+                        tag = DebugLogTag.FOCUS_MODE,
+                        level = DebugLogLevel.WARN,
+                        message = "DC progressive name enrichment error: ${e.message}"
+                    )
+                }
+            }
+        }
+
         // 4. Debounced Remote Route Calculation
         routingDebounceJob?.cancel()
 
-        val destinations = top10.take(10).map { station ->
+        val destinations = hydratedTop10.take(10).map { station ->
             RoutingDestination(
                 id = station.id,
                 latitude = station.latitude,
@@ -1257,15 +1325,13 @@ class NearbyViewModel(
                     forceRefresh = isUserRefresh
                 )
             }
-            val routedTop10 = top10.map { station ->
-                val m = metrics[station.id]
-                if (m != null) station.copy(drivingMetrics = m) else station
-            }
-            val sorted = withContext(defaultDispatcher) {
-                NearbyStationFilter.sortByDrivingDistance(routedTop10)
-            }
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val routedTop10 = state.top10DisplayStations.map { station ->
+                    val m = metrics[station.id]
+                    if (m != null) station.copy(drivingMetrics = m) else station
+                }
+                val sorted = NearbyStationFilter.sortByDrivingDistance(routedTop10)
+                state.copy(
                     top10DisplayStations = sorted,
                     routingMetrics = metrics,
                     isRoutingLoading = false
@@ -1290,6 +1356,7 @@ class NearbyViewModel(
         routingDebounceJob?.cancel()
         acDiscoveryJob?.cancel()
         acEnrichmentJob?.cancel()
+        dcNameEnrichmentJob?.cancel()
         toggleJobs.clear()
         stationDetailCoordinator.dismissStationDetail()
     }

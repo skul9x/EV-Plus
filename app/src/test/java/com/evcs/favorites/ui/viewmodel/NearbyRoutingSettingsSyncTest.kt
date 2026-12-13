@@ -75,6 +75,8 @@ class NearbyRoutingSettingsSyncTest {
             { dests, settings ->
                 val engine = when (settings.preferredEngine) {
                     RoutingEngineMode.GOOGLE_ONLY -> RoutingEngineType.GOOGLE
+                    RoutingEngineMode.HERE_ONLY -> RoutingEngineType.HERE
+                    RoutingEngineMode.VALHALLA_ONLY -> RoutingEngineType.VALHALLA
                     RoutingEngineMode.OSRM_ONLY -> RoutingEngineType.OSRM
                     RoutingEngineMode.HAVERSINE_ONLY -> RoutingEngineType.HAVERSINE
                     RoutingEngineMode.AUTO -> RoutingEngineType.OSRM
@@ -206,7 +208,7 @@ class NearbyRoutingSettingsSyncTest {
 
         assertEquals(3, viewModel.uiState.value.top10DisplayStations.size)
         assertEquals(1, fakeCoordinator.callCount)
-        assertEquals(RoutingEngineMode.OSRM_ONLY, fakeCoordinator.lastSettings?.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, fakeCoordinator.lastSettings?.preferredEngine)
 
         // Save new settings directly through RoutingPreferencesManager (e.g. from Settings or another ViewModel)
         val newSettings = RoutingSettings(

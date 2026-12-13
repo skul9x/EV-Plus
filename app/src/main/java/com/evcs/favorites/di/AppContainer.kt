@@ -14,8 +14,12 @@ import com.evcs.favorites.data.network.here.HereOAuthManager
 import com.evcs.favorites.data.repository.EvcsRepository
 import com.evcs.favorites.data.repository.FirestoreFavoritesDataSource
 import com.evcs.favorites.data.repository.FirestoreFavoritesRepository
+import com.evcs.favorites.data.routing.HereMatrixRoutingClient
+import com.evcs.favorites.data.routing.MultiTierRoutingCoordinator
+import com.evcs.favorites.data.routing.ValhallaRoutingClient
 import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.focus.FocusModeTelemetryEngine
+import com.evcs.favorites.focus.StationNameDiskCache
 import kotlinx.coroutines.CoroutineScope
 
 /**
@@ -31,6 +35,9 @@ interface AppContainer {
     val evcsRepository: EvcsRepository
     val authService: AuthService
     val firestoreFavoritesRepository: FirestoreFavoritesRepository
+    val hereMatrixRoutingClient: HereMatrixRoutingClient
+    val valhallaRoutingClient: ValhallaRoutingClient
+    val multiTierRoutingCoordinator: MultiTierRoutingCoordinator
 
     fun createFocusModeTelemetryEngine(
         initialStation: Station,
@@ -65,9 +72,13 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
     }
 
     override val evcsStationNameResolver: EvcsStationNameResolver by lazy {
+        val nameCacheStorage = context?.let {
+            PlainSharedPrefsStorage.getInstance(it, "evcs_station_name_cache")
+        } ?: InMemorySessionStorage()
         EvcsStationNameResolver(
             apiClient = evcsApiClient,
-            sessionManager = sessionManager
+            sessionManager = sessionManager,
+            diskCache = StationNameDiskCache(storage = nameCacheStorage)
         )
     }
 
@@ -95,6 +106,21 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
             autoResolveCoordinates = true,
             firestoreFavoritesRepository = firestoreFavoritesRepository,
             hereEvApiClient = hereEvApiClient
+        )
+    }
+
+    override val hereMatrixRoutingClient: HereMatrixRoutingClient by lazy {
+        HereMatrixRoutingClient(oauthManager = hereOAuthManager)
+    }
+
+    override val valhallaRoutingClient: ValhallaRoutingClient by lazy {
+        ValhallaRoutingClient()
+    }
+
+    override val multiTierRoutingCoordinator: MultiTierRoutingCoordinator by lazy {
+        MultiTierRoutingCoordinator(
+            hereClient = hereMatrixRoutingClient,
+            valhallaClient = valhallaRoutingClient
         )
     }
 

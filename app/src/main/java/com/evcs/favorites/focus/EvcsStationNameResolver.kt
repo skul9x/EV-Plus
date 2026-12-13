@@ -15,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -37,7 +40,8 @@ open class EvcsStationNameResolver(
     private val apiClient: EvcsApiClient? = null,
     private val httpClient: OkHttpClient = AppOkHttpClientProvider.getSharedClient(),
     private val htmlBaseUrl: String = DEFAULT_HTML_BASE_URL,
-    private val sessionManager: SessionManager? = null
+    private val sessionManager: SessionManager? = null,
+    private val diskCache: StationNameDiskCache? = null
 ) {
     data class CachedStationCoord(
         val latitude: Double,
@@ -71,6 +75,8 @@ open class EvcsStationNameResolver(
         const val MAX_COORDINATE_MATCH_METERS = 100.0
         const val HTML_CACHE_TTL_MS = 60 * 60 * 1000L // 60 minutes
         const val HTML_RESOLVE_TIMEOUT_MS = 1800L
+        const val MAX_CONCURRENT_HTML_FETCHES = 4
+        const val BATCH_RESOLVE_TIMEOUT_MS = 5000L
 
         private val GENERIC_NAMES = setOf(
             "trạm sạc vinfast",
@@ -97,6 +103,36 @@ open class EvcsStationNameResolver(
             val sanitized = StationNameSanitizer.sanitize(name).trim().lowercase()
             if (sanitized.isBlank()) return true
             if (sanitized in GENERIC_NAMES) return true
+            return false
+        }
+
+        /**
+         * Determines whether [station] has a generic or HERE address-fallback name
+         * that should be enriched with an authentic EVCS station title.
+         */
+        fun needsEvcsNameEnrichment(station: Station): Boolean {
+            val cleanId = station.id.trim()
+            if (cleanId.isBlank() || cleanId.startsWith("here_", ignoreCase = true)) {
+                return false
+            }
+            val rawName = station.name.trim()
+            if (isGenericStationName(rawName)) {
+                return true
+            }
+            val addr = station.address.trim()
+            if (addr.isNotBlank()) {
+                val fallback = formatFallbackAddress(addr).trim()
+                if (rawName.equals(fallback, ignoreCase = true) || rawName.equals(addr, ignoreCase = true)) {
+                    return true
+                }
+                val cleanWithoutPrefix = StationNameSanitizer.sanitize(rawName).trim()
+                if (cleanWithoutPrefix.isNotBlank() &&
+                    (cleanWithoutPrefix.equals(addr, ignoreCase = true) ||
+                        addr.startsWith(cleanWithoutPrefix, ignoreCase = true))
+                ) {
+                    return true
+                }
+            }
             return false
         }
 
@@ -303,15 +339,22 @@ open class EvcsStationNameResolver(
     }
 
     /**
-     * Synchronously resolves and enriches a [Station] name from in-memory cache without network access.
+     * Synchronously resolves and enriches a [Station] name from in-memory and disk caches without network access.
      */
     fun resolveStationSync(station: Station): Station {
-        if (!isGenericStationName(station.name)) {
-            cacheStation(station)
-            val clean = StationNameSanitizer.sanitize(station.name).ifBlank { station.name }
+        if (!needsEvcsNameEnrichment(station)) {
+            val clean = StationNameSanitizer.sanitize(station.name).ifBlank { station.name }.trim()
+            val cleanId = station.id.trim()
+            if (cleanId.isNotBlank() && !cleanId.startsWith("here_", ignoreCase = true) &&
+                clean.isNotBlank() && !isGenericStationName(clean)
+            ) {
+                cacheStation(station)
+                diskCache?.put(cleanId, clean)
+            }
             return station.copy(name = clean)
         }
         val cached = resolveFromCache(station.id, station.latitude, station.longitude)
+            ?: diskCache?.get(station.id)
         return if (cached != null) {
             station.copy(name = cached)
         } else {
@@ -452,6 +495,14 @@ open class EvcsStationNameResolver(
                     htmlTitleCache.remove(cleanLocationId)
                 }
             }
+            val diskHit = diskCache?.get(cleanLocationId)
+            if (!diskHit.isNullOrBlank()) {
+                htmlTitleCache[cleanLocationId] = CachedHtmlTitle(
+                    title = diskHit,
+                    timestampMs = System.currentTimeMillis()
+                )
+                return@withContext diskHit
+            }
         }
 
         val cleanBase = htmlBaseUrl.trimEnd('/')
@@ -547,24 +598,57 @@ open class EvcsStationNameResolver(
             title = cleanedName,
             timestampMs = System.currentTimeMillis()
         )
+        diskCache?.put(cleanLocationId, cleanedName)
 
         cleanedName
     }
 
     /**
-     * Concurrently resolves canonical names for a list of candidate stations using [coroutineScope]
-     * and [async]/[awaitAll] with bounded 5-second timeout.
+     * Concurrently resolves canonical names for a list of candidate stations using [Semaphore]
+     * bounded concurrency (`MAX_CONCURRENT_HTML_FETCHES = 4`) and bounded 5-second timeout,
+     * skipping stations that already have authentic names or RAM/disk cache hits.
      */
-    open suspend fun resolveStationNamesBatch(stations: List<Station>): List<Station> = coroutineScope {
-        stations.map { station ->
-            async {
-                val resolved = resolveStationNameFromHtml(
-                    locationId = station.id,
-                    fallbackAddress = station.address
-                )
-                station.copy(name = resolved)
+    open suspend fun resolveStationNamesBatch(stations: List<Station>): List<Station> {
+        if (stations.isEmpty()) return emptyList()
+        val results = Array(stations.size) { stations[it] }
+        val semaphore = Semaphore(MAX_CONCURRENT_HTML_FETCHES)
+
+        withTimeoutOrNull(BATCH_RESOLVE_TIMEOUT_MS) {
+            coroutineScope {
+                stations.mapIndexed { index, station ->
+                    async {
+                        if (!needsEvcsNameEnrichment(station)) {
+                            results[index] = resolveStationSync(station)
+                            return@async
+                        }
+
+                        val synced = resolveStationSync(station)
+                        if (!needsEvcsNameEnrichment(synced)) {
+                            results[index] = synced
+                            return@async
+                        }
+
+                        val resolvedStation = semaphore.withPermit {
+                            ensureActive()
+                            try {
+                                val resolved = resolveStationNameFromHtml(
+                                    locationId = station.id,
+                                    fallbackAddress = station.address
+                                )
+                                station.copy(name = resolved)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                station
+                            }
+                        }
+                        results[index] = resolvedStation
+                    }
+                }.awaitAll()
             }
-        }.awaitAll()
+        }
+
+        return results.toList()
     }
 
     /**

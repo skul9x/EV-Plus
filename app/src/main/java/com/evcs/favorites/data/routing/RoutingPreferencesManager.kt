@@ -67,11 +67,11 @@ class RoutingPreferencesManager(
         val apiKey = storage.getString(KEY_GOOGLE_API_KEY).orEmpty()
         val engineStr = storage.getString(KEY_PREFERRED_ENGINE)
         val engine = when {
-            engineStr.isNullOrBlank() || engineStr == "AUTO" -> RoutingEngineMode.OSRM_ONLY
+            engineStr.isNullOrBlank() -> RoutingEngineMode.AUTO
             else -> try {
                 RoutingEngineMode.valueOf(engineStr)
             } catch (e: Exception) {
-                RoutingEngineMode.OSRM_ONLY
+                RoutingEngineMode.AUTO
             }
         }
 

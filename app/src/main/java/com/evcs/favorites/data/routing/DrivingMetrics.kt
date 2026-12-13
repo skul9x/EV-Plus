@@ -62,6 +62,8 @@ enum class TrafficCondition(val displayName: String) {
 @Serializable
 enum class RoutingEngineType {
     GOOGLE,
+    HERE,
+    VALHALLA,
     OSRM,
     HAVERSINE
 }

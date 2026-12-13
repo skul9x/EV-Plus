@@ -122,10 +122,10 @@ class OsrmHaversineDefaultRoutingTest {
     // =========================================================================
 
     @Test
-    fun testDefaultRoutingSettings_initializesWithOsrmOnlyAndFallbackTrue() {
+    fun testDefaultRoutingSettings_initializesWithAutoAndFallbackTrue() {
         val settings = RoutingSettings()
 
-        assertEquals(RoutingEngineMode.OSRM_ONLY, settings.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, settings.preferredEngine)
         assertTrue(settings.autoFallbackEnabled)
         assertEquals("", settings.googleApiKey)
         assertNull(settings.customOsrmServerUrl)
@@ -136,25 +136,25 @@ class OsrmHaversineDefaultRoutingTest {
     // =========================================================================
 
     @Test
-    fun testRoutingPreferencesManager_defaultsUnconfiguredOrMissingToOsrmOnly() {
+    fun testRoutingPreferencesManager_defaultsUnconfiguredOrMissingToAuto() {
         // Case A: Empty storage
         val emptyStorageManager = RoutingPreferencesManager(storage = sessionStorage)
         val loadedDefault = emptyStorageManager.loadSettings()
 
-        assertEquals(RoutingEngineMode.OSRM_ONLY, loadedDefault.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, loadedDefault.preferredEngine)
         assertTrue(loadedDefault.autoFallbackEnabled)
         assertEquals("", loadedDefault.googleApiKey)
-        assertEquals(RoutingEngineMode.OSRM_ONLY, emptyStorageManager.settings.value.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, emptyStorageManager.settings.value.preferredEngine)
 
-        // Case B: Legacy "AUTO" migration
+        // Case B: Stored "AUTO" mode
         sessionStorage.putString(RoutingPreferencesManager.KEY_PREFERRED_ENGINE, "AUTO")
         val migratedAuto = emptyStorageManager.loadSettings()
-        assertEquals(RoutingEngineMode.OSRM_ONLY, migratedAuto.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, migratedAuto.preferredEngine)
 
         // Case C: Corrupted or unrecognized engine string
         sessionStorage.putString(RoutingPreferencesManager.KEY_PREFERRED_ENGINE, "UNKNOWN_ENGINE_MODE")
         val fallbackUnrecognized = emptyStorageManager.loadSettings()
-        assertEquals(RoutingEngineMode.OSRM_ONLY, fallbackUnrecognized.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, fallbackUnrecognized.preferredEngine)
 
         // Case D: Explicit user choices preserved
         sessionStorage.putString(RoutingPreferencesManager.KEY_PREFERRED_ENGINE, "GOOGLE_ONLY")
@@ -405,7 +405,7 @@ class OsrmHaversineDefaultRoutingTest {
 
         val prefsManager = RoutingPreferencesManager(storage = sessionStorage)
         // Ensure default settings
-        assertEquals(RoutingEngineMode.OSRM_ONLY, prefsManager.settings.value.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, prefsManager.settings.value.preferredEngine)
         assertEquals("", prefsManager.settings.value.googleApiKey)
 
         val fakeLocation = object : Location("mock") {

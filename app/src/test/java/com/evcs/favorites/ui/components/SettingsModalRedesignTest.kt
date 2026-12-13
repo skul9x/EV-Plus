@@ -33,9 +33,9 @@ class SettingsModalRedesignTest {
     }
 
     @Test
-    fun testDefaultRoutingSettings_defaultsCleanlyToOsrmWithoutGoogleKey() {
+    fun testDefaultRoutingSettings_defaultsCleanlyToAutoWithoutGoogleKey() {
         val defaultSettings = RoutingSettings()
-        assertEquals(RoutingEngineMode.OSRM_ONLY, defaultSettings.preferredEngine)
+        assertEquals(RoutingEngineMode.AUTO, defaultSettings.preferredEngine)
         assertEquals("", defaultSettings.googleApiKey)
         assertTrue(defaultSettings.autoFallbackEnabled)
         assertTrue(defaultSettings.googleApiKey.isBlank())

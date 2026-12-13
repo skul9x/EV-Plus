@@ -1,47 +1,49 @@
 {
-  "updated_at": "2026-12-13T15:05:00+07:00",
+  "updated_at": "2026-12-13T16:25:00+07:00",
   "working_on": {
-    "feature": "EVCS Latest Protocol Sync — Compact 24h History, Multi-CDN WebP & Enriched Telemetry",
-    "task": "Phase 04: Coordinator Integration, Search Schema Extension & Maintenance UI",
+    "feature": "Authentic EVCS Station Names & High-Accuracy Multi-Tier Routing",
+    "task": "Phase 04: 5-Tier Routing Coordinator Upgrade, DI Wiring & CI Hygiene",
     "status": "completed",
     "files": [
-      "app/src/main/java/com/evcs/favorites/data/model/StationModels.kt",
-      "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
-      "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
-      "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
-      "app/src/test/java/com/evcs/favorites/ui/EvcsLatestProtocolEndToEndIntegrationTest.kt",
-      "plans/261213-1433-evcs-latest-protocol-sync/phase-04-coordinator-integration-search-schema-and-maintenance-ui.md",
-      "plans/261213-1433-evcs-latest-protocol-sync/plan.md"
+      "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/RoutingModels.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/RoutingPreferencesManager.kt",
+      "app/src/main/java/com/evcs/favorites/di/AppContainer.kt",
+      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+      "app/src/test/java/com/evcs/favorites/RoutingPreferencesManagerTest.kt",
+      "app/src/test/java/com/evcs/favorites/data/routing/OsrmHaversineDefaultRoutingTest.kt",
+      "app/src/test/java/com/evcs/favorites/LiveStationNameFlowDiagnosticTest.kt",
+      "app/src/test/java/com/evcs/favorites/ui/components/SettingsModalRedesignTest.kt",
+      "app/src/test/java/com/evcs/favorites/ui/viewmodel/NearbyRoutingSettingsSyncTest.kt",
+      "app/src/test/java/com/evcs/favorites/AppNavigationAndNearbyIntegrationTest.kt",
+      "app/src/test/java/com/evcs/favorites/data/routing/MultiTierHereValhallaRoutingIntegrationTest.kt",
+      "plans/261213-1558-evcs-station-names-and-routing-accuracy/phase-04-multi-tier-routing-coordinator-upgrade-di-wiring-and-ci-hygiene.md",
+      "plans/261213-1558-evcs-station-names-and-routing-accuracy/plan.md"
     ],
     "blockers": [],
-    "notes": "EvcsLatestProtocolEndToEndIntegrationTest passed 5/5 tests on JVM (BUILD SUCCESSFUL). All 4 phases of EVCS Latest Protocol Sync are completed."
+    "notes": "MultiTierHereValhallaRoutingIntegrationTest passed (BUILD SUCCESSFUL). All 4 phases of 261213-1558-evcs-station-names-and-routing-accuracy are completed."
   },
   "pending_tasks": [],
   "recent_changes": [
     {
-      "timestamp": "2026-12-13T15:05:00+07:00",
+      "timestamp": "2026-12-13T16:25:00+07:00",
       "type": "feature",
-      "description": "Completed Phase 04: Coordinator Integration, Search Schema Extension & Maintenance UI. Extended SearchStationRaw with u/serviceInfo/order and Station with serviceInfo + dcTotalPlugsOrFallback(); normalized and preserved serviceInfo in EvcsRepository; wired fetch24hHistoryData, DC-accurate effectiveTotalPorts, telemetry.charging totalBusy, and parsePortsHtml fallback into StationDetailCoordinator; added NativeStationDetailSheetHelper maintenance & 10-code amenity helpers and wired maintenance badge + effectiveDepotStatus into NativeStationDetailSheet; verified all 5 tests in EvcsLatestProtocolEndToEndIntegrationTest.",
+      "description": "Completed Phase 04: Upgraded MultiTierRoutingCoordinator to 5-tier cascade (Google BYOK -> Custom OSRM -> HERE Matrix v8 -> Valhalla -> OSRM -> Haversine) with HERE_ONLY/VALHALLA_ONLY support, migrated RoutingSettings/RoutingPreferencesManager default to RoutingEngineMode.AUTO, wired singleton coordinator via AppContainer and MainActivity into NearbyViewModel and FavoritesViewModel, aligned legacy default-mode tests, marked LiveStationNameFlowDiagnosticTest with @Ignore, and verified MultiTierHereValhallaRoutingIntegrationTest.",
       "files": [
-        "app/src/main/java/com/evcs/favorites/data/model/StationModels.kt",
-        "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
-        "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
-        "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
-        "app/src/test/java/com/evcs/favorites/ui/EvcsLatestProtocolEndToEndIntegrationTest.kt",
-        "plans/261213-1433-evcs-latest-protocol-sync/phase-04-coordinator-integration-search-schema-and-maintenance-ui.md",
-        "plans/261213-1433-evcs-latest-protocol-sync/plan.md"
+        "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/RoutingModels.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/RoutingPreferencesManager.kt",
+        "app/src/main/java/com/evcs/favorites/di/AppContainer.kt",
+        "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+        "app/src/test/java/com/evcs/favorites/data/routing/MultiTierHereValhallaRoutingIntegrationTest.kt"
       ]
     }
   ],
   "errors_encountered": [],
   "decisions_made": [
     {
-      "decision": "Guard hasNoDc in StationDetailCoordinator.isNonVinFastOrAc with (station.powers.isNotEmpty() || station.connectors.isNotBlank())",
-      "reason": "Allows VinFast stations with empty powers and blank connectors to proceed to /charging so parsePortsHtml fallback can populate portStatuses"
-    },
-    {
-      "decision": "Extract EvcsRepository.normalizeServiceInfo helper",
-      "reason": "Centralizes trim/lowercase/non-blank/distinct normalization across toDomainStation, mergeToDomainStation, and mergeSearchIntoStation without duplication"
+      "decision": "Route customOsrmServerUrl immediately after optional Google BYOK in AUTO, and pass customBaseUrl = null in Tier 4 public OSRM fallback",
+      "reason": "Honors explicit user custom OSRM servers while preventing Tier 4 from hitting a failed custom server twice when autoFallbackEnabled is true"
     }
   ]
 }

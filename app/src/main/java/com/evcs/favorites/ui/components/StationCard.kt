@@ -679,6 +679,8 @@ fun formatJourneyBadge(
             )
         }
 
+        RoutingEngineType.HERE,
+        RoutingEngineType.VALHALLA,
         RoutingEngineType.OSRM -> {
             val minutes = if (metrics!!.durationSeconds <= 0L) 0L else maxOf(1L, (metrics.durationSeconds + 30) / 60)
             val distKm = if (metrics.distanceMeters > 0L) {
@@ -696,7 +698,7 @@ fun formatJourneyBadge(
                 contentColor = osrmColor,
                 containerColor = osrmContainer,
                 borderColor = osrmColor.copy(alpha = 0.6f),
-                tier = RoutingEngineType.OSRM,
+                tier = engine,
                 trafficCondition = null
             )
         }

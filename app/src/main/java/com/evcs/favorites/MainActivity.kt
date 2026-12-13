@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
             authService = authService,
             locationService = locationService,
             routingPreferencesManager = routingPreferencesManager,
+            routingCoordinator = appContainer.multiTierRoutingCoordinator,
             telemetryRepository = telemetryRepository,
             stationNameResolver = appContainer.evcsStationNameResolver
         )
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
             sessionManager = sessionManager,
             locationService = locationService,
             routingPreferencesManager = routingPreferencesManager,
+            routingCoordinator = appContainer.multiTierRoutingCoordinator,
             filterPreferences = nearbyFilterPreferences,
             smartFilterPreferences = smartFilterPreferences,
             telemetryRepository = telemetryRepository,

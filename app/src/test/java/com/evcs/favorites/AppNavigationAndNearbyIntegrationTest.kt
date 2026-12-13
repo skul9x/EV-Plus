@@ -373,7 +373,7 @@ class AppNavigationAndNearbyIntegrationTest {
     fun testSharedRoutingSettingsAcrossScreens() = runTest {
         // Initial settings should have default values
         val initialSettings = prefsManager.settings.value
-        assertEquals(com.evcs.favorites.data.routing.RoutingEngineMode.OSRM_ONLY, initialSettings.preferredEngine)
+        assertEquals(com.evcs.favorites.data.routing.RoutingEngineMode.AUTO, initialSettings.preferredEngine)
         assertTrue(initialSettings.googleApiKey.isEmpty())
 
         // Both ViewModels observe the same routingSettings flow

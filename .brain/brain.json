@@ -65,6 +65,19 @@
       "purpose": "Calculates real road driving distance and duration matrix for top 10 stations."
     },
     {
+      "name": "HERE Matrix Routing API v8",
+      "method": "POST",
+      "endpoint": "https://matrix.router.hereapi.com/v8/matrix?async=false",
+      "auth": "OAuth 1.0a Bearer Token (HereOAuthManager) with automatic HTTP 401/403 fallback to apiKey query parameter",
+      "purpose": "Calculates accurate road-network driving distances and travel times with autoCircle regionDefinition and errorCodes filtering."
+    },
+    {
+      "name": "Valhalla Matrix Routing API",
+      "method": "POST",
+      "endpoint": "https://valhalla1.openstreetmap.de/sources_to_targets",
+      "purpose": "Calculates OSM road-network driving distances and durations with costing=auto and units=km."
+    },
+    {
       "name": "EVCS Telemetry Update API",
       "method": "POST",
       "endpoint": "https://www2.evcs.vn/update",
@@ -119,7 +132,11 @@
     "Dual-Format 24h History Parsing & Weighted Bucket Stats Engine (Station24hHistoryData sealed interface with CompactBuckets/RawPoints, structural JsonElement dispatch in StationTelemetryParser.parse24hHistoryData, sample-weighted aggregation and UTC+7 25-bucket rollover merging in Station24hStatsCalculator)",
     "Multi-CDN Photo Support (media.evcs.vn WebP) & Scoped Coil Referer (VinFastCdnUrlDecoder java.net.URI scheme/host/userinfo allowlist for cpo-prod-s3.vinfastauto.com and media.evcs.vn, EvcsStationNameResolver.HTML_MEDIA_URL_REGEX multi-CDN extraction, EvcsMediaRefererInterceptor scoped to media.evcs.vn on Coil callFactory in EvPlusApplication)",
     "Enriched /charging Telemetry, Compact History Endpoint & Canonical Referer (StationTelemetry trailing fields totalPorts/charging/free/maintPorts/depotMaint/portsHtml, StationTelemetryParser.parsePortsHtml, BoundedLruCache(128) canonical Referer on POST /charging, GET /history?f=c in EvcsTelemetryDataSource.fetch24hHistoryData, and reflection-free subclass-compatible EvcsTelemetryRepository.fetch24hHistoryData/calculate24hStats)",
-    "Coordinator Integration, Search Schema Extension & Maintenance UI (SearchStationRaw u/serviceInfo/order + Station.serviceInfo + dcTotalPlugsOrFallback(), EvcsRepository.normalizeServiceInfo, StationDetailCoordinator compact 24h history + DC-accurate totalPorts fillRate + telemetry.charging totalBusy + parsePortsHtml fallback, and NativeStationDetailSheetHelper maintenance status/notices & 10-code Vietnamese amenity mapper)"
+    "Coordinator Integration, Search Schema Extension & Maintenance UI (SearchStationRaw u/serviceInfo/order + Station.serviceInfo + dcTotalPlugsOrFallback(), EvcsRepository.normalizeServiceInfo, StationDetailCoordinator compact 24h history + DC-accurate totalPorts fillRate + telemetry.charging totalBusy + parsePortsHtml fallback, and NativeStationDetailSheetHelper maintenance status/notices & 10-code Vietnamese amenity mapper)",
+    "Persistent Station Name Disk Cache, Fallback Detector & Bounded Concurrency (StationNameDiskCache backed by SessionStorage with 14-day TTL & 1000-entry eviction, EvcsStationNameResolver.needsEvcsNameEnrichment HERE address-fallback detection, 0ms disk hydration, and Semaphore(4) bounded HTML batch resolution wired via DefaultAppContainer)",
+    "Progressive HTML Name Enrichment for Nearby DC & Atomic CAS Merge (NearbyViewModel dcNameEnrichmentJob lifecycle hygiene, 0ms Stage 1 resolveStationSync disk/RAM hydration, Stage 2 background resolveStationNamesBatch for HERE address-fallback stations with active StationDetailCoordinator sync, and pure atomic CAS drivingMetrics merging across executeFilterAndRoutingPipeline, executeAcHybridPipeline, and recalculateRouting)",
+    "HERE Matrix Routing v8 & Valhalla Routing Clients (RoutingEngineType.HERE/VALHALLA, RoutingEngineMode.HERE_ONLY/VALHALLA_ONLY, HereMatrixRoutingClient with OAuth Bearer + 401/403 apiKey fallback & errorCodes 0/3 filtering, and ValhallaRoutingClient with sources_to_targets km/miles conversion, coordinate deduplication, and CancellationException propagation)",
+    "5-Tier Routing Coordinator, DI Wiring & CI Hygiene (MultiTierRoutingCoordinator upgraded to Google BYOK -> Custom OSRM -> HERE Matrix v8 -> Valhalla -> OSRM -> Haversine cascade, RoutingSettings & RoutingPreferencesManager defaulted to RoutingEngineMode.AUTO, AppContainer/MainActivity singleton DI wiring to NearbyViewModel & FavoritesViewModel, and LiveStationNameFlowDiagnosticTest marked @Ignore)"
   ],
   "knowledge_items": {
     "patterns": [
@@ -177,7 +194,11 @@
       "Host-Scoped CDN Allowlist & Coil Referer Interceptor: VinFastCdnUrlDecoder.isAllowedDirectCdnUrl validates http/https scheme, null userInfo, and exact host membership (cpo-prod-s3.vinfastauto.com, media.evcs.vn) via java.net.URI, while EvcsMediaRefererInterceptor attaches Referer: https://evcs.vn/ exclusively on Coil's callFactory builder when request.url.host equals media.evcs.vn (preserving explicit Referer headers and .cache(null)).",
       "Reflection-Free Subclass Delegation for Repository Protocol Migration: EvcsTelemetryRepository.fetch24hHistoryData checks `this::class == EvcsTelemetryRepository::class` to call dataSource.fetch24hHistoryData(?f=c) directly on the real instance, while automatically routing any test subclass overriding only fetch24hHistory into RawPoints without reflection libraries.",
       "Bounded Canonical Referer Caching for POST /charging: EvcsTelemetryDataSource caches StationUrlBuilder.buildStationDetailUrl(station, baseUrl) in BoundedLruCache<String, String>(maxEntries = 128) keyed by normalized stationId during fetchStationTokens, and resolves Referer as explicit refererUrl -> cached canonical URL -> baseUrl/.",
-      "DC-Accurate fillRate & parsePortsHtml Fallback in StationDetailCoordinator: Computes effectiveTotalPorts = telemetry.totalPorts.takeIf { it > 0 } ?: station.dcTotalPlugsOrFallback() (ignoring AC 7kW ports when DC ports exist), dispatches totalBusy = telemetry.charging when totalPorts > 0 || charging > 0, and falls back to StationTelemetryParser.parsePortsHtml(telemetry.portsHtml) when derivedPorts is empty."
+      "DC-Accurate fillRate & parsePortsHtml Fallback in StationDetailCoordinator: Computes effectiveTotalPorts = telemetry.totalPorts.takeIf { it > 0 } ?: station.dcTotalPlugsOrFallback() (ignoring AC 7kW ports when DC ports exist), dispatches totalBusy = telemetry.charging when totalPorts > 0 || charging > 0, and falls back to StationTelemetryParser.parsePortsHtml(telemetry.portsHtml) when derivedPorts is empty.",
+      "Persistent TTL-Bounded Station Name Disk Cache & Bounded Batch Resolution: StationNameDiskCache persists normalized locationId -> CachedStationNameEntry(name, cachedAtMs) in SessionStorage (PlainSharedPrefsStorage 'evcs_station_name_cache' on Android, InMemorySessionStorage on JVM) with 14-day TTL, maxEntries = 1000 oldest-entry eviction, and malformed JSON recovery; EvcsStationNameResolver.needsEvcsNameEnrichment guards against caching HERE 'VinFast - <address>' fallbacks while resolveStationNamesBatch enforces Semaphore(4) with CancellationException propagation.",
+      "Progressive DC HTML Name Enrichment & Pure Atomic CAS Merge in NearbyViewModel: executeFilterAndRoutingPipeline hydrates top10 synchronously via resolveStationSync (0ms) before emitting top10DisplayStations, then launches dcNameEnrichmentJob only when needsEvcsNameEnrichment is true; calculateAndApplyRoutes in executeFilterAndRoutingPipeline, executeAcHybridPipeline, and recalculateRouting merges drivingMetrics onto state.top10DisplayStations inside a pure _uiState.update { ... } lambda so routing and name enrichment compose in any completion order.",
+      "HERE Matrix v8 & Valhalla OkHttp Coroutine Clients: Both HereMatrixRoutingClient and ValhallaRoutingClient deduplicate destinations by (latitude, longitude), execute asynchronously via suspendCancellableCoroutine with call.cancel() on cancellation and response.close() guard, treat empty destination lists as Result.success(emptyMap()), and return Result.failure(RoutingApiException) when all targets are unreachable.",
+      "5-Tier Routing Cascade & Backward-Compatible DI: MultiTierRoutingCoordinator appends trailing defaulted hereClient and valhallaClient parameters so legacy 2/3-arg callers remain compatible, checks result.isSuccess && result.getOrThrow().isNotEmpty() before returning from any remote tier, honors customOsrmServerUrl before public fallbacks in AUTO, and stops immediately when autoFallbackEnabled is false."
     ],
     "gotchas": [
       "StationNameSanitizer strips 'VinFast -' and 'VinFast ' prefixes from station titles; assertions on domain station names must account for this sanitization.",
@@ -211,7 +232,9 @@
       "Photo Overwrite Protection in StationDetailCoordinator.updateStation: Telemetry or repository updates carrying empty images must not clear previously resolved station.images/image; preserve existing non-empty images when updatedStation.images is empty.",
       "Coil 2.6.0 vs 3.x API Difference: AsyncImagePainter.restart() is only available in Coil 3.x; in Coil 2.6.0, retry must be triggered by incrementing a state-backed ImageRequest parameter (retry_attempt). Also preserve remember(images[page]) and remember(imageUrl) substrings for existing JVM UI contract tests.",
       "EVCS Compact 24h History 25-Bucket Rollover: GET /history?f=c returns 25 hourly buckets (b[0]..b[24]) where b[0] and b[24] share the same UTC+7 local hour; averaging hourly averages instead of weighting by bucket.count introduces Simpson's paradox.",
-      "StationDetailCoordinator.isNonVinFastOrAc Empty-Port Guard: Checking !station.hasDcPorts() unconditionally skips /charging telemetry for VinFast stations with empty powers and blank connectors; guarding with (station.powers.isNotEmpty() || station.connectors.isNotBlank()) && !station.hasDcPorts() allows minimal stations to fetch /charging and populate ports via parsePortsHtml."
+      "StationDetailCoordinator.isNonVinFastOrAc Empty-Port Guard: Checking !station.hasDcPorts() unconditionally skips /charging telemetry for VinFast stations with empty powers and blank connectors; guarding with (station.powers.isNotEmpty() || station.connectors.isNotBlank()) && !station.hasDcPorts() allows minimal stations to fetch /charging and populate ports via parsePortsHtml.",
+      "MockWebServer + Dispatchers.IO inside runTest: TestCoroutineScheduler virtual time advances past withTimeoutOrNull(5000L) while Dispatchers.IO threads are blocked in MockWebServer Thread.sleep, prematurely cancelling batch resolution. Use runBlocking for real-time IO + timeout tests, and assign distinct coordinates to test stations so EvcsStationNameResolver.coordCache (100m radius) does not collide across fixtures.",
+      "Android Location & Plug Fields on JVM Unit Tests: android.location.Location('gps').apply { latitude = ... } is a no-op stub on JVM (returning 0.0); mock Location by overriding getLatitude()/getLongitude(), populate Station.totalAvailablePlugs and totalPlugs alongside powers so NearbyStationFilter.filterSmartStations retains stations, and isolate NearbyFilterPreferences storage between ViewModel instances in the same test."
     ]
   }
 }

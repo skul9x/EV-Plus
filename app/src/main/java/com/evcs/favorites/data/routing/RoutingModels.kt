@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
 enum class RoutingEngineMode {
     AUTO,
     GOOGLE_ONLY,
+    HERE_ONLY,
+    VALHALLA_ONLY,
     OSRM_ONLY,
     HAVERSINE_ONLY
 }
@@ -19,7 +21,7 @@ enum class RoutingEngineMode {
 @Serializable
 data class RoutingSettings(
     val googleApiKey: String = "",
-    val preferredEngine: RoutingEngineMode = RoutingEngineMode.OSRM_ONLY,
+    val preferredEngine: RoutingEngineMode = RoutingEngineMode.AUTO,
     val autoFallbackEnabled: Boolean = true,
     val customOsrmServerUrl: String? = null
 )
@@ -103,4 +105,74 @@ data class OsrmTableResponse(
     val durations: List<List<Double?>>? = null,
     val distances: List<List<Double?>>? = null,
     val message: String? = null
+)
+
+// ==========================================
+// HERE Matrix Routing API v8 DTOs
+// ==========================================
+
+@Serializable
+data class HereMatrixOriginDest(
+    val lat: Double,
+    val lng: Double
+)
+
+@Serializable
+data class HereMatrixRegionDefinition(
+    val type: String = "autoCircle"
+)
+
+@Serializable
+data class HereMatrixRequest(
+    val origins: List<HereMatrixOriginDest>,
+    val destinations: List<HereMatrixOriginDest>,
+    val regionDefinition: HereMatrixRegionDefinition = HereMatrixRegionDefinition(),
+    val matrixAttributes: List<String> = listOf("travelTimes", "distances")
+)
+
+@Serializable
+data class HereMatrixPayload(
+    val numOrigins: Int = 0,
+    val numDestinations: Int = 0,
+    val travelTimes: List<Long>? = null,
+    val distances: List<Long>? = null,
+    val errorCodes: List<Int>? = null
+)
+
+@Serializable
+data class HereMatrixResponse(
+    val matrixId: String? = null,
+    val matrix: HereMatrixPayload? = null
+)
+
+// ==========================================
+// Valhalla Matrix (sources_to_targets) DTOs
+// ==========================================
+
+@Serializable
+data class ValhallaLocation(
+    val lat: Double,
+    val lon: Double
+)
+
+@Serializable
+data class ValhallaMatrixRequest(
+    val sources: List<ValhallaLocation>,
+    val targets: List<ValhallaLocation>,
+    val costing: String = "auto",
+    val units: String = "km"
+)
+
+@Serializable
+data class ValhallaMatrixCell(
+    @kotlinx.serialization.SerialName("from_index") val fromIndex: Int = 0,
+    @kotlinx.serialization.SerialName("to_index") val toIndex: Int = 0,
+    val distance: Double? = null,
+    val time: Long? = null
+)
+
+@Serializable
+data class ValhallaMatrixResponse(
+    @kotlinx.serialization.SerialName("sources_to_targets") val sourcesToTargets: List<List<ValhallaMatrixCell?>>? = null,
+    val units: String? = null
 )

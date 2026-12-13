@@ -9,23 +9,29 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToLong
 
 /**
- * Central orchestrator and fallback arbitrator for the 3-Tier Multi-Engine Routing System.
+ * Central orchestrator and fallback arbitrator for the 5-Tier Multi-Engine Routing System.
  *
  * Tier 1: Google Routes API v2 (live traffic aware, requires user BYOK API Key)
- * Tier 2: OSRM Table Service (free road network driving distance & duration, zero key required)
- * Tier 3: Local Haversine Calculation (offline, 0ms, straight-line distance baseline)
+ * Tier 2: HERE Matrix Routing API v8 (road-network driving distance & duration, OAuth/apiKey)
+ * Tier 3: Valhalla Matrix API (OSM road-network driving distance & duration, zero key required)
+ * Tier 4: OSRM Table Service (free road network driving distance & duration, zero key required)
+ * Tier 5: Local Haversine Calculation (offline, 0ms, straight-line distance baseline)
  *
  * Sanitizes input coordinates, honors mode configuration, and safely cascades to lower tiers
- * upon upstream network errors, quota limits, or authentication failures.
+ * upon upstream network errors, quota limits, empty matrices, or authentication failures.
  */
 open class MultiTierRoutingCoordinator(
     private val googleClient: GoogleRoutesClient = GoogleRoutesClient(),
     private val osrmClient: OsrmRoutingClient = OsrmRoutingClient(),
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val hereClient: HereMatrixRoutingClient? = null,
+    private val valhallaClient: ValhallaRoutingClient? = null
 ) {
 
     companion object {
         const val GOOGLE_TIMEOUT_MS = 3500L
+        const val HERE_TIMEOUT_MS = 3500L
+        const val VALHALLA_TIMEOUT_MS = 3500L
         const val OSRM_TIMEOUT_MS = 3500L
         const val AUTO_ARBITRATION_TIMEOUT_MS = 5000L
         const val CACHE_TTL_MS = 60_000L
@@ -180,6 +186,12 @@ open class MultiTierRoutingCoordinator(
             RoutingEngineMode.GOOGLE_ONLY -> {
                 executeGoogleOnly(originLat, originLng, destinations, settings)
             }
+            RoutingEngineMode.HERE_ONLY -> {
+                executeHereOnly(originLat, originLng, destinations, settings)
+            }
+            RoutingEngineMode.VALHALLA_ONLY -> {
+                executeValhallaOnly(originLat, originLng, destinations, settings)
+            }
             RoutingEngineMode.AUTO -> {
                 executeAuto(originLat, originLng, destinations, settings)
             }
@@ -210,32 +222,20 @@ open class MultiTierRoutingCoordinator(
         return result.getOrElse { emptyMap() }
     }
 
-    /**
-     * Executes Tier 2 (OSRM Table Service) directly, skipping Google even if an API key is present.
-     * Falls back to Tier 3 (Haversine) only if autoFallbackEnabled is true.
-     */
-    private suspend fun executeOsrm(
+    private suspend fun executeWithOptionalHaversineFallback(
         originLat: Double,
         originLng: Double,
         destinations: List<RoutingDestination>,
-        settings: RoutingSettings
+        settings: RoutingSettings,
+        block: suspend () -> Result<Map<String, DrivingMetrics>>?
     ): Map<String, DrivingMetrics> {
-        val result = osrmClient.computeTable(
-            originLat = originLat,
-            originLng = originLng,
-            destinations = destinations,
-            customBaseUrl = settings.customOsrmServerUrl,
-            timeoutMs = OSRM_TIMEOUT_MS
-        )
-
-        if (result.isSuccess) {
+        val result = block()
+        if (result != null && result.isSuccess) {
             val metrics = result.getOrThrow()
-            if (metrics.isNotEmpty() || !settings.autoFallbackEnabled) {
+            if (metrics.isNotEmpty()) {
                 return metrics
             }
-            return computeHaversine(originLat, originLng, destinations)
         }
-
         return if (settings.autoFallbackEnabled) {
             computeHaversine(originLat, originLng, destinations)
         } else {
@@ -244,10 +244,74 @@ open class MultiTierRoutingCoordinator(
     }
 
     /**
-     * Executes AUTO arbitration:
+     * Executes HERE Matrix Routing v8 directly.
+     * Falls back to Haversine only if autoFallbackEnabled is true.
+     */
+    private suspend fun executeHereOnly(
+        originLat: Double,
+        originLng: Double,
+        destinations: List<RoutingDestination>,
+        settings: RoutingSettings
+    ): Map<String, DrivingMetrics> {
+        return executeWithOptionalHaversineFallback(originLat, originLng, destinations, settings) {
+            hereClient?.computeMatrix(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                timeoutMs = HERE_TIMEOUT_MS
+            )
+        }
+    }
+
+    /**
+     * Executes Valhalla Matrix Routing directly.
+     * Falls back to Haversine only if autoFallbackEnabled is true.
+     */
+    private suspend fun executeValhallaOnly(
+        originLat: Double,
+        originLng: Double,
+        destinations: List<RoutingDestination>,
+        settings: RoutingSettings
+    ): Map<String, DrivingMetrics> {
+        return executeWithOptionalHaversineFallback(originLat, originLng, destinations, settings) {
+            valhallaClient?.computeMatrix(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                timeoutMs = VALHALLA_TIMEOUT_MS
+            )
+        }
+    }
+
+    /**
+     * Executes OSRM Table Service directly, skipping higher tiers even if keys are present.
+     * Falls back to Haversine only if autoFallbackEnabled is true.
+     */
+    private suspend fun executeOsrm(
+        originLat: Double,
+        originLng: Double,
+        destinations: List<RoutingDestination>,
+        settings: RoutingSettings
+    ): Map<String, DrivingMetrics> {
+        return executeWithOptionalHaversineFallback(originLat, originLng, destinations, settings) {
+            osrmClient.computeTable(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                customBaseUrl = settings.customOsrmServerUrl,
+                timeoutMs = OSRM_TIMEOUT_MS
+            )
+        }
+    }
+
+    /**
+     * Executes 5-tier AUTO arbitration:
      * 1. Attempts Tier 1 (Google) if googleApiKey is present.
-     * 2. If Tier 1 fails (or key is blank), cascades to Tier 2 (OSRM).
-     * 3. If Tier 2 fails, falls back to Tier 3 (Haversine).
+     * 2. If customOsrmServerUrl is configured, attempts custom OSRM server before public fallbacks.
+     * 3. Attempts Tier 2 (HERE Matrix v8) if hereClient is configured.
+     * 4. Attempts Tier 3 (Valhalla) if valhallaClient is configured.
+     * 5. Attempts Tier 4 (Public OSRM Table Service).
+     * 6. Falls back to Tier 5 (Local Haversine) if autoFallbackEnabled is true.
      */
     private suspend fun executeAuto(
         originLat: Double,
@@ -255,7 +319,7 @@ open class MultiTierRoutingCoordinator(
         destinations: List<RoutingDestination>,
         settings: RoutingSettings
     ): Map<String, DrivingMetrics> {
-        // Attempt Tier 1: Google Routes v2 if key is configured
+        // Tier 1: Google Routes v2 if key is configured
         if (settings.googleApiKey.isNotBlank()) {
             val googleResult = googleClient.computeRouteMatrix(
                 apiKey = settings.googleApiKey,
@@ -264,31 +328,76 @@ open class MultiTierRoutingCoordinator(
                 destinations = destinations,
                 timeoutMs = GOOGLE_TIMEOUT_MS
             )
-
-            if (googleResult.isSuccess) {
+            if (googleResult.isSuccess && googleResult.getOrThrow().isNotEmpty()) {
                 return googleResult.getOrThrow()
             }
-
-            // Tier 1 failed; if autoFallback is disabled, stop immediately
             if (!settings.autoFallbackEnabled) {
                 return emptyMap()
             }
         }
 
-        // Attempt Tier 2: OSRM Table Service
+        // Custom OSRM Override: honor explicit user custom server before public fallbacks
+        if (!settings.customOsrmServerUrl.isNullOrBlank()) {
+            val customOsrmResult = osrmClient.computeTable(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                customBaseUrl = settings.customOsrmServerUrl,
+                timeoutMs = OSRM_TIMEOUT_MS
+            )
+            if (customOsrmResult.isSuccess && customOsrmResult.getOrThrow().isNotEmpty()) {
+                return customOsrmResult.getOrThrow()
+            }
+            if (!settings.autoFallbackEnabled) {
+                return emptyMap()
+            }
+        }
+
+        // Tier 2: HERE Matrix Routing API v8
+        if (hereClient != null) {
+            val hereResult = hereClient.computeMatrix(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                timeoutMs = HERE_TIMEOUT_MS
+            )
+            if (hereResult.isSuccess && hereResult.getOrThrow().isNotEmpty()) {
+                return hereResult.getOrThrow()
+            }
+            if (!settings.autoFallbackEnabled) {
+                return emptyMap()
+            }
+        }
+
+        // Tier 3: Valhalla Matrix Routing API
+        if (valhallaClient != null) {
+            val valhallaResult = valhallaClient.computeMatrix(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = destinations,
+                timeoutMs = VALHALLA_TIMEOUT_MS
+            )
+            if (valhallaResult.isSuccess && valhallaResult.getOrThrow().isNotEmpty()) {
+                return valhallaResult.getOrThrow()
+            }
+            if (!settings.autoFallbackEnabled) {
+                return emptyMap()
+            }
+        }
+
+        // Tier 4: Public OSRM Table Service
         val osrmResult = osrmClient.computeTable(
             originLat = originLat,
             originLng = originLng,
             destinations = destinations,
-            customBaseUrl = settings.customOsrmServerUrl,
+            customBaseUrl = null,
             timeoutMs = OSRM_TIMEOUT_MS
         )
-
-        if (osrmResult.isSuccess) {
+        if (osrmResult.isSuccess && osrmResult.getOrThrow().isNotEmpty()) {
             return osrmResult.getOrThrow()
         }
 
-        // Attempt Tier 3: Local Haversine baseline calculation
+        // Tier 5: Local Haversine baseline calculation
         return if (settings.autoFallbackEnabled) {
             computeHaversine(originLat, originLng, destinations)
         } else {
