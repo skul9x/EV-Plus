@@ -1,6 +1,7 @@
 package com.evcs.favorites.focus
 
 import com.evcs.favorites.data.api.EvcsApiClient
+import com.evcs.favorites.data.auth.SessionManager
 import com.evcs.favorites.data.model.SearchStationRaw
 import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
@@ -35,7 +36,8 @@ open class EvcsStationNameResolver(
     private val searchStationsProvider: (suspend (lat: Double, lon: Double) -> Result<List<SearchStationRaw>>)? = null,
     private val apiClient: EvcsApiClient? = null,
     private val httpClient: OkHttpClient = AppOkHttpClientProvider.getSharedClient(),
-    private val htmlBaseUrl: String = DEFAULT_HTML_BASE_URL
+    private val htmlBaseUrl: String = DEFAULT_HTML_BASE_URL,
+    private val sessionManager: SessionManager? = null
 ) {
     data class CachedStationCoord(
         val latitude: Double,
@@ -580,13 +582,51 @@ open class EvcsStationNameResolver(
 
         val cleanBase = htmlBaseUrl.trimEnd('/')
         val url = "$cleanBase/tram-sac-vinfast-$cleanLocationId.html"
+        fetchAndExtractPhotosFromUrl(url)
+    }
 
-        val request = Request.Builder()
+    /**
+     * Extracts and decodes authentic station photos using the canonical slugged EVCS HTML URL
+     * built via [StationUrlBuilder], falling back to the legacy ID-only URL when needed.
+     */
+    suspend fun extractPhotosFromHtml(station: Station): List<String> = withContext(Dispatchers.IO) {
+        val cleanId = station.id.trim()
+        if (cleanId.isBlank()) {
+            return@withContext emptyList()
+        }
+
+        val cleanBase = htmlBaseUrl.trimEnd('/')
+        val canonicalUrl = StationUrlBuilder.buildStationDetailUrl(station, baseUrl = cleanBase)
+        val canonicalPhotos = fetchAndExtractPhotosFromUrl(canonicalUrl)
+        if (canonicalPhotos.isNotEmpty()) {
+            return@withContext canonicalPhotos
+        }
+
+        val legacyCleanId = cleanId.lowercase()
+            .removePrefix("tram-sac-vinfast-")
+            .removeSuffix(".html")
+        val legacyUrl = "$cleanBase/tram-sac-vinfast-$legacyCleanId.html"
+        if (!canonicalUrl.equals(legacyUrl, ignoreCase = true)) {
+            return@withContext fetchAndExtractPhotosFromUrl(legacyUrl)
+        }
+
+        emptyList()
+    }
+
+    private suspend fun fetchAndExtractPhotosFromUrl(url: String): List<String> {
+        val requestBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", EvcsApiClient.USER_AGENT_BROWSER)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .get()
-            .build()
+
+        sessionManager?.getCookieHeader()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { cookieHeader ->
+                requestBuilder.header("Cookie", cookieHeader)
+            }
+
+        val request = requestBuilder.build()
 
         val htmlBody = withTimeoutOrNull(5000L) {
             try {
@@ -597,16 +637,18 @@ open class EvcsStationNameResolver(
                         null
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
         }
 
         if (htmlBody.isNullOrBlank()) {
-            return@withContext emptyList()
+            return emptyList()
         }
 
-        extractPhotosFromHtmlBody(htmlBody)
+        return extractPhotosFromHtmlBody(htmlBody)
     }
 
     /**
@@ -623,6 +665,35 @@ open class EvcsStationNameResolver(
         latitude: Double,
         longitude: Double,
         stationName: String? = null
+    ): List<String> {
+        return resolveStationPhotosInternal(
+            stationId = stationId,
+            latitude = latitude,
+            longitude = longitude,
+            stationName = stationName,
+            station = null
+        )
+    }
+
+    /**
+     * Resolves authentic photos for a domain [Station].
+     */
+    suspend fun resolveStationPhotos(station: Station): List<String> {
+        return resolveStationPhotosInternal(
+            stationId = station.id,
+            latitude = station.latitude,
+            longitude = station.longitude,
+            stationName = station.name,
+            station = station
+        )
+    }
+
+    private suspend fun resolveStationPhotosInternal(
+        stationId: String?,
+        latitude: Double,
+        longitude: Double,
+        stationName: String?,
+        station: Station?
     ): List<String> {
         // Step 0: In-memory cache hit
         val cached = resolvePhotosFromCache(stationId, latitude, longitude)
@@ -675,6 +746,8 @@ open class EvcsStationNameResolver(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // Graceful resilience: continue to secondary fallback
         }
@@ -682,29 +755,32 @@ open class EvcsStationNameResolver(
         // Step 2: Secondary fallback: Extract media tokens from EVCS HTML detail page
         if (cleanId.isNotBlank()) {
             try {
-                val htmlPhotos = extractPhotosFromHtml(cleanId)
+                val htmlPhotos = when {
+                    station != null -> extractPhotosFromHtml(station)
+                    !stationName.isNullOrBlank() -> {
+                        val cleanBase = htmlBaseUrl.trimEnd('/')
+                        val canonicalUrl = StationUrlBuilder.buildStationDetailUrl(
+                            name = stationName,
+                            locationId = cleanId,
+                            baseUrl = cleanBase
+                        )
+                        val canonicalPhotos = fetchAndExtractPhotosFromUrl(canonicalUrl)
+                        if (canonicalPhotos.isNotEmpty()) canonicalPhotos else extractPhotosFromHtml(cleanId)
+                    }
+                    else -> extractPhotosFromHtml(cleanId)
+                }
                 if (htmlPhotos.isNotEmpty()) {
                     cacheStationPhotos(cleanId, latitude, longitude, htmlPhotos)
                     return htmlPhotos
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Graceful resilience
             }
         }
 
         return emptyList()
-    }
-
-    /**
-     * Resolves authentic photos for a domain [Station].
-     */
-    suspend fun resolveStationPhotos(station: Station): List<String> {
-        return resolveStationPhotos(
-            stationId = station.id,
-            latitude = station.latitude,
-            longitude = station.longitude,
-            stationName = station.name
-        )
     }
 
     private fun isSlugMatch(candidateName: String?, targetName: String?): Boolean {

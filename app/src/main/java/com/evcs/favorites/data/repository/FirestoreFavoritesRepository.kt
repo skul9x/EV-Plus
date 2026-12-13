@@ -106,12 +106,14 @@ class FirestoreFavoritesRepository(
     }
 
     /**
-     * Retrieves cached favorites list from persistent storage.
+     * Retrieves cached favorites list from persistent storage, lazily normalizing legacy timestamps and summaries.
      */
     fun getCachedFavorites(): List<Station> {
         val rawJson = localStorage?.getString(KEY_OFFLINE_FAVORITES) ?: return emptyList()
         return try {
-            EvcsApiClient.json.decodeFromString<List<Station>>(rawJson)
+            EvcsApiClient.json.decodeFromString<List<Station>>(rawJson).map { station ->
+                normalizeStationForPersistence(station, fallbackNow = 0L)
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -165,27 +167,33 @@ class FirestoreFavoritesRepository(
                 val cloudFavorites = parseFirestoreFavoritesDocument(cloudDoc, localMap)
 
                 val now = System.currentTimeMillis() / 1000L
+                val normalizedLocalFavorites = localFavorites.map { normalizeStationForPersistence(it, now) }
+                val normalizedLocalMap = normalizedLocalFavorites.associateBy { it.id }
 
                 when {
                     // Branch 1: L = ∅ and C = ∅
-                    localFavorites.isEmpty() && cloudFavorites.isEmpty() -> {
+                    normalizedLocalFavorites.isEmpty() && cloudFavorites.isEmpty() -> {
                         _isSyncing.value = false
                         Result.success(FavoritesSyncResult(branch = 1, stations = emptyList()))
                     }
 
                     // Branch 2: L ≠ ∅ and C = ∅ -> Auto-Upload L -> C
-                    localFavorites.isNotEmpty() && cloudFavorites.isEmpty() -> {
-                        val uploadMap = localFavorites.associate { it.id to it.toFirestoreMap(now) }
+                    normalizedLocalFavorites.isNotEmpty() && cloudFavorites.isEmpty() -> {
+                        val uploadMap = normalizedLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
                         remoteDataSource.saveAllFavorites(userId, uploadMap, now)
                         _isSyncing.value = false
-                        Result.success(FavoritesSyncResult(branch = 2, stations = localFavorites))
+                        Result.success(FavoritesSyncResult(branch = 2, stations = normalizedLocalFavorites))
                     }
 
                     // Branch 3: L = ∅ and C ≠ ∅ -> Auto-Download C -> L
-                    localFavorites.isEmpty() && cloudFavorites.isNotEmpty() -> {
+                    normalizedLocalFavorites.isEmpty() && cloudFavorites.isNotEmpty() -> {
                         saveCachedFavorites(cloudFavorites)
                         _favoritesState.value = cloudFavorites
                         _favoriteIdsState.value = cloudFavorites.map { it.id }.toSet()
+                        if (hasLegacyFavoritesFields(cloudDoc)) {
+                            val migratedCloudMap = cloudFavorites.associate { it.id to it.toFirestoreMap(now) }
+                            remoteDataSource.saveAllFavorites(userId, migratedCloudMap, now)
+                        }
                         _isSyncing.value = false
                         Result.success(FavoritesSyncResult(branch = 3, stations = cloudFavorites))
                     }
@@ -194,25 +202,20 @@ class FirestoreFavoritesRepository(
                     else -> {
                         val resultStations = when (strategy) {
                             ConflictResolutionStrategy.MERGE -> {
-                                val allIds = (localFavorites.map { it.id } + cloudFavorites.map { it.id }).distinct()
+                                val allIds = (normalizedLocalFavorites.map { it.id } + cloudFavorites.map { it.id }).distinct()
                                 val cloudMap = cloudFavorites.associateBy { it.id }
 
                                 val mergedList = allIds.map { id ->
-                                    val l = localMap[id]
+                                    val l = normalizedLocalMap[id]
                                     val c = cloudMap[id]
                                     when {
-                                        l != null && c != null -> {
-                                            val earliestAddedAt = minOf(
-                                                if (l.addedAt > 0) l.addedAt else Long.MAX_VALUE,
-                                                if (c.addedAt > 0) c.addedAt else Long.MAX_VALUE
-                                            ).takeIf { it != Long.MAX_VALUE } ?: now
-
-                                            // Prefer richer metadata from local or cloud
-                                            val base = if (l.powers.isNotEmpty() || l.images.isNotEmpty() || l.address.isNotBlank()) l else c
-                                            base.copy(addedAt = earliestAddedAt)
-                                        }
-                                        l != null -> l.copy(addedAt = if (l.addedAt > 0) l.addedAt else now)
-                                        c != null -> c.copy(addedAt = if (c.addedAt > 0) c.addedAt else now)
+                                        l != null && c != null -> mergeStationFields(
+                                            primary = l,
+                                            secondary = c,
+                                            fallbackNow = now
+                                        )
+                                        l != null -> normalizeStationForPersistence(l, now)
+                                        c != null -> normalizeStationForPersistence(c, now)
                                         else -> throw IllegalStateException("Unexpected null station")
                                     }
                                 }
@@ -222,12 +225,14 @@ class FirestoreFavoritesRepository(
                                 _favoritesState.value = mergedList
                                 _favoriteIdsState.value = mergedList.map { it.id }.toSet()
 
-                                // Write merged union to Cloud Firestore only if cloud is not already identical
-                                val isCloudAlreadyInSync = mergedList.size == cloudFavorites.size && mergedList.all { st ->
-                                    val c = cloudMap[st.id]
-                                    c != null && c.addedAt == st.addedAt
-                                }
-                                if (!isCloudAlreadyInSync) {
+                                // Write merged union to Cloud Firestore if cloud has legacy fields or differs from merged metadata
+                                val requiresCloudWriteBack = hasLegacyFavoritesFields(cloudDoc) ||
+                                    mergedList.size != cloudFavorites.size ||
+                                    mergedList.any { st ->
+                                        val c = cloudMap[st.id]
+                                        c == null || !hasEquivalentPersistedFields(st, c)
+                                    }
+                                if (requiresCloudWriteBack) {
                                     val mergedCloudMap = mergedList.associate { it.id to it.toFirestoreMap(now) }
                                     remoteDataSource.saveAllFavorites(userId, mergedCloudMap, now)
                                 }
@@ -245,9 +250,9 @@ class FirestoreFavoritesRepository(
 
                             ConflictResolutionStrategy.PREFER_LOCAL -> {
                                 // Overwrite cloud document with local data
-                                val localCloudMap = localFavorites.associate { it.id to it.toFirestoreMap(now) }
+                                val localCloudMap = normalizedLocalFavorites.associate { it.id to it.toFirestoreMap(now) }
                                 remoteDataSource.saveAllFavorites(userId, localCloudMap, now)
-                                localFavorites
+                                normalizedLocalFavorites
                             }
                         }
 
@@ -279,7 +284,8 @@ class FirestoreFavoritesRepository(
     ): Result<Unit> = withContext(ioDispatcher) {
         stateMutex.withLock {
             val now = System.currentTimeMillis() / 1000L
-            val updatedStation = station.copy(addedAt = if (station.addedAt > 0L) station.addedAt else now)
+            val normalizedInput = normalizeStationForPersistence(station, now)
+            val updatedStation = normalizedInput.copy(addedAt = if (normalizedInput.addedAt > 0L) normalizedInput.addedAt else now)
 
             val current = _favoritesState.value.toMutableList()
             val index = current.indexOfFirst { it.id.equals(station.id, ignoreCase = true) }
@@ -364,7 +370,7 @@ class FirestoreFavoritesRepository(
                 val index = current.indexOfFirst { it.id.equals(st.id, ignoreCase = true) }
                 if (index >= 0) {
                     val existing = current[index]
-                    val updated = st.copy(addedAt = if (st.addedAt > 0L) st.addedAt else existing.addedAt)
+                    val updated = mergeStationFields(primary = st, secondary = existing, fallbackNow = now)
                     current[index] = updated
                     modified = true
                 }
@@ -394,5 +400,140 @@ class FirestoreFavoritesRepository(
             }
             Result.success(Unit)
         }
+    }
+
+    private fun normalizeStationForPersistence(station: Station, fallbackNow: Long): Station {
+        val normalizedAddedAt = normalizeTimestampSeconds(station.addedAt).let {
+            if (it > 0L) it else fallbackNow
+        }
+        val (cleanSummary, cleanWorking) = normalizeOperatingSummary(
+            rawSummary = station.summary,
+            rawWorkingTime = station.workingTimeDescription
+        )
+        return station.copy(
+            addedAt = normalizedAddedAt,
+            summary = cleanSummary,
+            workingTimeDescription = cleanWorking
+        )
+    }
+
+    /**
+     * Reconciles two representations of the same [Station] at field granularity, preserving
+     * the earliest normalized `addedAt` and the richest non-default metadata from both sides.
+     */
+    private fun mergeStationFields(primary: Station, secondary: Station, fallbackNow: Long): Station {
+        val pNorm = normalizeStationForPersistence(primary, fallbackNow = 0L)
+        val sNorm = normalizeStationForPersistence(secondary, fallbackNow = 0L)
+
+        val earliestAddedAt = minOf(
+            if (pNorm.addedAt > 0L) pNorm.addedAt else Long.MAX_VALUE,
+            if (sNorm.addedAt > 0L) sNorm.addedAt else Long.MAX_VALUE
+        ).takeIf { it != Long.MAX_VALUE } ?: fallbackNow
+
+        val resolvedName = pNorm.name.takeIf { it.isNotBlank() && !it.equals(pNorm.id, ignoreCase = true) }
+            ?: sNorm.name.takeIf { it.isNotBlank() && !it.equals(sNorm.id, ignoreCase = true) }
+            ?: pNorm.name.ifBlank { sNorm.name }.ifBlank { pNorm.id }
+
+        val resolvedAddress = pNorm.address.takeIf { it.isNotBlank() } ?: sNorm.address
+
+        val (resolvedLat, resolvedLon) = when {
+            pNorm.latitude != 0.0 || pNorm.longitude != 0.0 -> pNorm.latitude to pNorm.longitude
+            sNorm.latitude != 0.0 || sNorm.longitude != 0.0 -> sNorm.latitude to sNorm.longitude
+            else -> 0.0 to 0.0
+        }
+
+        val (resolvedPowers, resolvedAvailable, resolvedTotal) = when {
+            pNorm.powers.isNotEmpty() -> Triple(
+                pNorm.powers,
+                if (pNorm.totalPlugs > 0) pNorm.totalAvailablePlugs else pNorm.powers.sumOf { it.availablePlugs },
+                if (pNorm.totalPlugs > 0) pNorm.totalPlugs else pNorm.powers.sumOf { it.totalPlugs }
+            )
+            sNorm.powers.isNotEmpty() -> Triple(
+                sNorm.powers,
+                if (sNorm.totalPlugs > 0) sNorm.totalAvailablePlugs else sNorm.powers.sumOf { it.availablePlugs },
+                if (sNorm.totalPlugs > 0) sNorm.totalPlugs else sNorm.powers.sumOf { it.totalPlugs }
+            )
+            else -> Triple(
+                emptyList(),
+                maxOf(pNorm.totalAvailablePlugs, sNorm.totalAvailablePlugs),
+                maxOf(pNorm.totalPlugs, sNorm.totalPlugs)
+            )
+        }
+
+        val resolvedImages = when {
+            pNorm.images.isNotEmpty() && sNorm.images.isNotEmpty() -> (pNorm.images + sNorm.images).distinct()
+            pNorm.images.isNotEmpty() -> pNorm.images
+            else -> sNorm.images
+        }
+        val resolvedImage = resolvedImages.firstOrNull() ?: pNorm.image ?: sNorm.image
+
+        val resolvedConnectors = pNorm.connectors.takeIf { it.isNotBlank() }
+            ?: sNorm.connectors.takeIf { it.isNotBlank() }
+            ?: resolvedPowers.joinToString(", ") { it.label }
+
+        val resolvedDepotStatus = pNorm.depotStatus.takeIf {
+            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
+        } ?: sNorm.depotStatus.takeIf {
+            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
+        } ?: "Unknown"
+
+        val resolvedWorkingTime = pNorm.workingTimeDescription.takeIf {
+            it.isNotBlank() && it != "24/7"
+        } ?: sNorm.workingTimeDescription.takeIf {
+            it.isNotBlank() && it != "24/7"
+        } ?: "24/7"
+
+        val resolvedSummary = pNorm.summary.takeIf {
+            it.isNotBlank() && it != "24/7"
+        } ?: sNorm.summary.takeIf {
+            it.isNotBlank() && it != "24/7"
+        } ?: resolvedWorkingTime
+
+        val resolvedEvse = pNorm.evse.takeIf {
+            it.isNotBlank() && !it.equals("VinFast", ignoreCase = true)
+        } ?: sNorm.evse.takeIf {
+            it.isNotBlank() && !it.equals("VinFast", ignoreCase = true)
+        } ?: pNorm.evse.ifBlank { sNorm.evse }.ifBlank { "VinFast" }
+
+        return pNorm.copy(
+            name = resolvedName,
+            address = resolvedAddress,
+            latitude = resolvedLat,
+            longitude = resolvedLon,
+            summary = resolvedSummary,
+            connectors = resolvedConnectors,
+            depotStatus = resolvedDepotStatus,
+            powers = resolvedPowers,
+            totalAvailablePlugs = resolvedAvailable,
+            totalPlugs = resolvedTotal,
+            images = resolvedImages,
+            image = resolvedImage,
+            addedAt = earliestAddedAt,
+            isPublic = pNorm.isPublic && sNorm.isPublic,
+            isFreeParking = pNorm.isFreeParking && sNorm.isFreeParking,
+            workingTimeDescription = resolvedWorkingTime,
+            distanceKm = pNorm.distanceKm ?: sNorm.distanceKm,
+            drivingMetrics = pNorm.drivingMetrics ?: sNorm.drivingMetrics,
+            evse = resolvedEvse
+        )
+    }
+
+    private fun hasEquivalentPersistedFields(a: Station, b: Station): Boolean {
+        return a.addedAt == b.addedAt &&
+            a.name == b.name &&
+            a.address == b.address &&
+            a.latitude == b.latitude &&
+            a.longitude == b.longitude &&
+            a.summary == b.summary &&
+            a.connectors == b.connectors &&
+            a.depotStatus == b.depotStatus &&
+            a.powers == b.powers &&
+            a.totalAvailablePlugs == b.totalAvailablePlugs &&
+            a.totalPlugs == b.totalPlugs &&
+            a.images == b.images &&
+            a.isPublic == b.isPublic &&
+            a.isFreeParking == b.isFreeParking &&
+            a.workingTimeDescription == b.workingTimeDescription &&
+            a.evse == b.evse
     }
 }

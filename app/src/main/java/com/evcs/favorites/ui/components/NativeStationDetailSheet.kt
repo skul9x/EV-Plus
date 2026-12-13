@@ -80,6 +80,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,10 +93,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.domain.Station24hStats
@@ -424,6 +427,14 @@ object NativeStationDetailSheetHelper {
      */
     fun shouldShowPhotoPlaceholder(station: Station, isLoading: Boolean): Boolean {
         return shouldShowPhotoPlaceholder(station.images, isLoading)
+    }
+
+    /**
+     * Decoupled photo placeholder check driven strictly by [StationDetailUiState.isLoadingPhotos].
+     */
+    fun shouldShowPhotoPlaceholder(uiState: StationDetailUiState, station: Station? = uiState.station): Boolean {
+        val images = station?.images ?: emptyList()
+        return shouldShowPhotoPlaceholder(images, uiState.isLoadingPhotos)
     }
 
     /**
@@ -1396,6 +1407,8 @@ fun NativeStationDetailContent(
             StationPhotoViewerModal(
                 images = effectiveStation.images,
                 initialIndex = activeLightboxIndex ?: 0,
+                stationId = effectiveStation.id,
+                stationName = effectiveStation.name,
                 onDismiss = { activeLightboxIndex = null }
             )
         }
@@ -1403,11 +1416,13 @@ fun NativeStationDetailContent(
         if (NativeStationDetailSheetHelper.shouldShowCarousel(effectiveStation.images)) {
             StationPhotoCarousel(
                 images = effectiveStation.images,
-                onImageClick = { index -> activeLightboxIndex = index }
+                onImageClick = { index -> activeLightboxIndex = index },
+                stationId = effectiveStation.id,
+                stationName = effectiveStation.name
             )
         } else if (NativeStationDetailSheetHelper.shouldShowPhotoPlaceholder(
                 images = effectiveStation.images,
-                isLoading = uiState.isLoadingTelemetry || uiState.isRefreshing
+                isLoading = uiState.isLoadingPhotos
             )
         ) {
             StationPhotoPlaceholder()
@@ -1523,11 +1538,14 @@ fun LiveForecastCapsule(
 fun StationPhotoCarousel(
     images: List<String>,
     onImageClick: (Int) -> Unit,
+    stationId: String = "",
+    stationName: String = "",
     modifier: Modifier = Modifier
 ) {
     if (images.isEmpty()) return
 
     val pagerState = rememberPagerState { images.size }
+    val errorSpec = remember { StationPhotoUxHelper.resolveErrorUiSpec() }
 
     Box(
         modifier = modifier
@@ -1541,20 +1559,83 @@ fun StationPhotoCarousel(
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val context = LocalContext.current
-            val imageRequest = remember(images[page]) {
+            val imageUrl = images[page]
+            var retryAttempt by remember(images[page]) { mutableIntStateOf(0) }
+            val cacheKey = remember(stationId, page, imageUrl) {
+                StationPhotoUxHelper.buildCarouselMemoryCacheKey(stationId, page, imageUrl)
+            }
+            val imageRequest = remember(imageUrl, stationId, page, retryAttempt) {
                 ImageRequest.Builder(context)
-                    .data(images[page])
+                    .data(imageUrl)
+                    .memoryCacheKey(cacheKey)
                     .crossfade(true)
                     .allowRgb565(true)
+                    .setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
                     .build()
             }
-            AsyncImage(
+            SubcomposeAsyncImage(
                 model = imageRequest,
-                contentDescription = "Station photo ${page + 1}",
+                contentDescription = StationPhotoUxHelper.buildCarouselContentDescription(
+                    stationName = stationName,
+                    page = page,
+                    totalCount = images.size
+                ),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { onImageClick(page) }
+                modifier = Modifier.fillMaxSize(),
+                loading = {
+                    StationPhotoPlaceholder()
+                },
+                error = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = errorSpec.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { retryAttempt++ },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldPrimary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.heightIn(min = CAR_BUTTON_HEIGHT)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = errorSpec.retryLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                },
+                success = {
+                    SubcomposeAsyncImageContent(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { onImageClick(page) }
+                    )
+                }
             )
         }
 

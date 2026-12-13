@@ -112,7 +112,8 @@ class MainActivity : ComponentActivity() {
             authService = authService,
             locationService = locationService,
             routingPreferencesManager = routingPreferencesManager,
-            telemetryRepository = telemetryRepository
+            telemetryRepository = telemetryRepository,
+            stationNameResolver = appContainer.evcsStationNameResolver
         )
     }
 
@@ -339,6 +340,7 @@ fun FavoritesApp(
                                 }
 
                                 val togglingStationIds by viewModel.togglingStationIds.collectAsStateWithLifecycle()
+                                val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
 
                                 FavoritesScreen(
                                     uiState = uiState,
@@ -374,8 +376,9 @@ fun FavoritesApp(
                                             }
                                         }
                                     },
+                                    isSyncing = isSyncing,
                                     isLandscape = effectiveIsLandscape,
-                                    onEnrichFavorites = { viewModel.enrichFavoritesWithTelemetry() }
+                                    onEnrichFavorites = { viewModel.onFavoritesTabActivated() }
                                 )
                             }
 

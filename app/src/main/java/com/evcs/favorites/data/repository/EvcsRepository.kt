@@ -10,6 +10,7 @@ import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.data.network.here.HereEvApiClient
 import com.evcs.favorites.domain.StationTelemetryParser
 import com.evcs.favorites.domain.location.DistanceCalculator
+import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.util.SingleFlight
 import com.evcs.favorites.util.StationNameSanitizer
 import com.evcs.favorites.util.VinFastCdnUrlDecoder
@@ -23,11 +24,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -112,6 +115,7 @@ open class EvcsRepository(
         const val KEY_COORDINATE_CACHE = "evcs_station_coordinates_cache"
         const val CLUSTER_SEARCH_RADIUS_KM = 15.0
         const val WAF_COOLDOWN_MS = 10 * 60 * 1000L // 10 minutes
+        const val REFRESH_ENRICHMENT_TIMEOUT_MS = 8_000L
 
         // Pre-compiled regex for connector power extraction (PERF-UI-02)
         val KW_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW""", RegexOption.IGNORE_CASE)
@@ -162,6 +166,8 @@ open class EvcsRepository(
 
     private val _favoriteIdsState = MutableStateFlow<Set<String>>(emptySet())
     val favoriteIdsState: StateFlow<Set<String>> = firestoreFavoritesRepository?.favoriteIdsState ?: _favoriteIdsState.asStateFlow()
+
+    val isSyncing: StateFlow<Boolean> = firestoreFavoritesRepository?.isSyncing ?: MutableStateFlow(false)
 
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isInitialized.asStateFlow()
@@ -351,11 +357,35 @@ open class EvcsRepository(
             }
 
             val needsEnrichment = forceRefresh || cached.any { st ->
-                st.powers.isEmpty() || st.totalPlugs <= 0 || (st.latitude == 0.0 && st.longitude == 0.0)
+                val cleanName = st.name.trim()
+                val isIdOnlyName = cleanName.isBlank() ||
+                    cleanName.equals(st.id.trim(), ignoreCase = true) ||
+                    cleanName.equals(st.id.trim().removePrefix("c."), ignoreCase = true)
+                st.powers.isEmpty() ||
+                    st.totalPlugs <= 0 ||
+                    (st.latitude == 0.0 && st.longitude == 0.0) ||
+                    isIdOnlyName ||
+                    st.address.isBlank() ||
+                    st.depotStatus.equals("Unknown", ignoreCase = true) ||
+                    st.images.isEmpty()
             }
 
             if (needsEnrichment && cached.isNotEmpty()) {
-                triggerBackgroundClusterEnrichment(cached, userLat, userLon)
+                if (forceRefresh) {
+                    val enriched = try {
+                        withTimeoutOrNull(REFRESH_ENRICHMENT_TIMEOUT_MS) {
+                            enrichFavoritesFromClusterSearch(cached, userLat, userLon)
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        null
+                    }
+                    if (!enriched.isNullOrEmpty()) {
+                        return Result.success(enriched)
+                    }
+                } else {
+                    triggerBackgroundClusterEnrichment(cached, userLat, userLon)
+                }
             }
 
             return Result.success(withDistances)
@@ -436,35 +466,63 @@ open class EvcsRepository(
             listOf(Pair(DEFAULT_LAT, DEFAULT_LON))
         }
 
-        // 3. Concurrently fetch search results per cluster
-        val searchStations = coroutineScope {
+        // 3. Concurrently fetch search results per cluster (with Circuit Breaker & HERE fallback)
+        val clusterResults = supervisorScope {
             searchCenters.map { (lat, lon) ->
                 async {
-                    try {
-                        apiClient.searchStations(lat, lon).getOrDefault(emptyList())
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        emptyList()
-                    }
+                    fetchClusterWithFallback(lat, lon)
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
 
-        // Cache coordinates from search stations
-        for (st in searchStations) {
-            val key = st.effectiveLocationId.trim().lowercase()
-            if (key.isNotEmpty() && (st.latitude != 0.0 || st.longitude != 0.0)) {
-                coordinateCache[key] = Pair(st.latitude, st.longitude)
-            }
+        val evcsSearchStations = clusterResults.flatMap { it.first }
+        val hereFallbackStations = clusterResults.flatMap { it.second }
+
+        // Cache coordinates from both EVCS and HERE fallback stations with dual-key aliases
+        for (st in evcsSearchStations) {
+            cacheStationCoordinates(st.effectiveLocationId, st.latitude, st.longitude)
+        }
+        for (st in hereFallbackStations) {
+            cacheStationCoordinates(st.id, st.latitude, st.longitude)
         }
         saveCachedCoordinates()
 
         // 4. Merge matched search results into domain Station models
-        val searchMap = searchStations.associateBy { it.effectiveLocationId.trim().lowercase() }
+        val evcsSearchMap = buildMap<String, SearchStationRaw> {
+            for (st in evcsSearchStations) {
+                val key = st.effectiveLocationId.trim().lowercase()
+                if (key.isNotEmpty()) {
+                    put(key, st)
+                    put(key.removePrefix("c."), st)
+                }
+            }
+        }
+        val hereFallbackMap = buildMap<String, Station> {
+            for (st in hereFallbackStations) {
+                val key = st.id.trim().lowercase()
+                if (key.isNotEmpty()) {
+                    put(key, st)
+                    put(key.removePrefix("c."), st)
+                }
+            }
+        }
+
         val enrichedStations = stations.map { existing ->
             val favKey = existing.id.trim().lowercase()
-            val matchedSearch = searchMap[favKey]
-            val merged = mergeSearchIntoStation(existing, matchedSearch)
+            val favUnprefixed = favKey.removePrefix("c.")
+            val matchedEvcs = evcsSearchMap[favKey] ?: evcsSearchMap[favUnprefixed]
+            val merged = if (matchedEvcs != null) {
+                mergeSearchIntoStation(existing, matchedEvcs)
+            } else {
+                val matchedHere = hereFallbackMap[favKey]
+                    ?: hereFallbackMap[favUnprefixed]
+                    ?: findNearestHereMatch(existing, hereFallbackStations)
+                if (matchedHere != null) {
+                    mergeHereStationIntoFavorite(existing, matchedHere)
+                } else {
+                    mergeSearchIntoStation(existing, null)
+                }
+            }
             if (userLat != null && userLon != null && (merged.latitude != 0.0 || merged.longitude != 0.0)) {
                 DistanceCalculator.attachDistance(merged, userLat, userLon)
             } else {
@@ -801,6 +859,162 @@ open class EvcsRepository(
         }
     }
 
+    private suspend fun fetchClusterWithFallback(
+        lat: Double,
+        lon: Double
+    ): Pair<List<SearchStationRaw>, List<Station>> {
+        if (hereEvApiClient != null && (isCircuitBreakerOpen() || isGlobalRateLimited())) {
+            val hereStations = try {
+                hereEvApiClient.fetchNearbyStations(
+                    latitude = lat,
+                    longitude = lon,
+                    radiusMeters = 15_000,
+                    dcOnly = false,
+                    maxResults = 50
+                ).getOrDefault(emptyList())
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                emptyList()
+            }
+            return Pair(emptyList(), hereStations)
+        }
+
+        val searchResult = try {
+            apiClient.searchStations(lat, lon)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+
+        if (searchResult.isSuccess) {
+            if (evcsWafBlockedUntil.get() > 0L) {
+                evcsWafBlockedUntil.set(0L)
+            }
+            return Pair(searchResult.getOrDefault(emptyList()), emptyList())
+        }
+
+        val error = searchResult.exceptionOrNull() ?: IOException("Cluster search failed")
+        if (error is CancellationException) throw error
+
+        if (hereEvApiClient != null && isRecoverableSearchError(error)) {
+            if (isWafBlockedError(error)) {
+                evcsWafBlockedUntil.set(System.currentTimeMillis() + WAF_COOLDOWN_MS)
+            }
+            val hereStations = try {
+                hereEvApiClient.fetchNearbyStations(
+                    latitude = lat,
+                    longitude = lon,
+                    radiusMeters = 15_000,
+                    dcOnly = false,
+                    maxResults = 50
+                ).getOrDefault(emptyList())
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                emptyList()
+            }
+            return Pair(emptyList(), hereStations)
+        }
+
+        return Pair(emptyList(), emptyList())
+    }
+
+    private fun cacheStationCoordinates(stationId: String, lat: Double, lon: Double) {
+        val key = stationId.trim().lowercase()
+        if (key.isEmpty() || (lat == 0.0 && lon == 0.0)) return
+        val coords = Pair(lat, lon)
+        coordinateCache[key] = coords
+        val unPrefixed = key.removePrefix("c.")
+        if (unPrefixed != key) {
+            coordinateCache[unPrefixed] = coords
+        } else {
+            coordinateCache["c.$key"] = coords
+        }
+    }
+
+    private fun findNearestHereMatch(existing: Station, hereStations: List<Station>): Station? {
+        if (hereStations.isEmpty() || (existing.latitude == 0.0 && existing.longitude == 0.0)) {
+            return null
+        }
+        var best: Station? = null
+        var bestDistKm = 0.3 // 300m proximity threshold
+        for (candidate in hereStations) {
+            if (candidate.latitude == 0.0 && candidate.longitude == 0.0) continue
+            val distKm = DistanceCalculator.calculateDistanceKm(
+                existing.latitude,
+                existing.longitude,
+                candidate.latitude,
+                candidate.longitude
+            )
+            if (distKm <= bestDistKm) {
+                bestDistKm = distKm
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    internal fun mergeHereStationIntoFavorite(
+        existing: Station,
+        hereMatch: Station
+    ): Station {
+        val existingCleanName = existing.name.trim()
+        val existingIdClean = existing.id.trim()
+        val isExistingIdOnlyOrBlank = existingCleanName.isBlank() ||
+            existingCleanName.equals(existingIdClean, ignoreCase = true) ||
+            existingCleanName.equals(existingIdClean.removePrefix("c."), ignoreCase = true)
+        val isExistingGeneric = isExistingIdOnlyOrBlank || EvcsStationNameResolver.isGenericStationName(existingCleanName)
+
+        val resolvedName = when {
+            !isExistingGeneric -> existing.name
+            hereMatch.name.isNotBlank() && !EvcsStationNameResolver.isGenericStationName(hereMatch.name) ->
+                StationNameSanitizer.sanitize(hereMatch.name)
+            isExistingIdOnlyOrBlank && hereMatch.name.isNotBlank() ->
+                StationNameSanitizer.sanitize(hereMatch.name)
+            else -> existing.name
+        }
+
+        val resolvedAddress = existing.address.ifBlank { hereMatch.address }
+        val resolvedLat = if (existing.latitude != 0.0 || existing.longitude != 0.0) existing.latitude else hereMatch.latitude
+        val resolvedLon = if (existing.latitude != 0.0 || existing.longitude != 0.0) existing.longitude else hereMatch.longitude
+        if (resolvedLat != 0.0 || resolvedLon != 0.0) {
+            cacheStationCoordinates(existing.id, resolvedLat, resolvedLon)
+        }
+
+        val resolvedPowers = if (hereMatch.powers.isNotEmpty()) hereMatch.powers else existing.powers
+        val resolvedAvailablePlugs = if (hereMatch.powers.isNotEmpty()) hereMatch.totalAvailablePlugs else existing.totalAvailablePlugs
+        val resolvedTotalPlugs = if (hereMatch.powers.isNotEmpty()) hereMatch.totalPlugs else existing.totalPlugs
+        val resolvedConnectors = if (resolvedPowers.isNotEmpty()) {
+            resolvedPowers.joinToString(", ") { it.label }
+        } else {
+            existing.connectors.ifBlank { hereMatch.connectors }
+        }
+        val resolvedDepotStatus = if (!hereMatch.depotStatus.equals("Unknown", ignoreCase = true)) {
+            hereMatch.depotStatus
+        } else {
+            existing.depotStatus
+        }
+
+        val preservedImages = existing.images.ifEmpty { existing.image?.let { listOf(it) } ?: emptyList() }
+        val resolvedImages = preservedImages.ifEmpty { hereMatch.images }
+        val resolvedImage = existing.image ?: resolvedImages.firstOrNull()
+
+        return existing.copy(
+            name = resolvedName,
+            address = resolvedAddress,
+            latitude = resolvedLat,
+            longitude = resolvedLon,
+            connectors = resolvedConnectors,
+            depotStatus = resolvedDepotStatus,
+            powers = resolvedPowers,
+            totalAvailablePlugs = resolvedAvailablePlugs,
+            totalPlugs = resolvedTotalPlugs,
+            images = resolvedImages,
+            image = resolvedImage,
+            workingTimeDescription = existing.workingTimeDescription.ifBlank { hereMatch.workingTimeDescription.ifBlank { "24/7" } },
+            summary = existing.summary.ifBlank { hereMatch.summary.ifBlank { "24/7" } }
+        )
+    }
+
     /**
      * Appends or updates a favorite station in the in-memory state and persistent cache,
      * then dispatches cloud sync via [EvcsApiClient.saveFavorites].
@@ -842,6 +1056,40 @@ open class EvcsRepository(
             saveCachedFavorites(previousFavorites)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Persists newly resolved station photos for an existing favorite station into in-memory state,
+     * local cache, and Firestore persistence (if configured). No-ops if [images] is empty or
+     * [stationId] is not currently in Favorites.
+     */
+    open suspend fun updateFavoriteStationPhotos(
+        stationId: String,
+        images: List<String>
+    ) = withContext(ioDispatcher) {
+        if (stationId.isBlank() || images.isEmpty()) return@withContext
+
+        val current = _favoritesState.value.ifEmpty { getCachedFavorites() }
+        val index = current.indexOfFirst { it.id.equals(stationId, ignoreCase = true) }
+        if (index < 0) return@withContext
+
+        val existing = current[index]
+        if (existing.images == images && existing.image == images.firstOrNull()) return@withContext
+
+        val updatedStation = existing.copy(
+            images = images,
+            image = existing.image ?: images.firstOrNull()
+        )
+        val updatedList = current.toMutableList().apply {
+            this[index] = updatedStation
+        }
+
+        if (firestoreFavoritesRepository != null) {
+            firestoreFavoritesRepository.updateEnrichedStations(listOf(updatedStation))
+        }
+        _favoritesState.value = updatedList
+        _favoriteIdsState.value = updatedList.map { it.id }.toSet()
+        saveCachedFavorites(updatedList)
     }
 
     /**

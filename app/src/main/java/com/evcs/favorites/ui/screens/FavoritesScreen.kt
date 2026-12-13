@@ -77,6 +77,30 @@ import com.evcs.favorites.ui.theme.StatusOffline
 
 import com.evcs.favorites.domain.model.AuthUser
 import com.evcs.favorites.ui.components.FavoritesProfileHeader
+import com.evcs.favorites.ui.components.FavoritesProfileHeaderHelper
+
+/**
+ * Pure Kotlin helper for FavoritesScreen presentation and TTL enrichment trigger rules.
+ */
+object FavoritesScreenHelper {
+    /**
+     * Triggers TTL-throttled favorites telemetry enrichment once per tab activation when stations are present.
+     * Throttling is delegated to FavoritesViewModel's 60s TTL mechanism rather than gating on !hasLiveTelemetry.
+     */
+    fun shouldTriggerEnrichmentOnTabActivation(
+        stations: List<Station>,
+        hasTriggeredForCurrentActivation: Boolean
+    ): Boolean = stations.isNotEmpty() && !hasTriggeredForCurrentActivation
+
+    /**
+     * Determines whether the top linear progress indicator should be visible.
+     */
+    fun shouldShowTopProgressBar(
+        isRefreshing: Boolean,
+        isSyncing: Boolean,
+        authUser: AuthUser?
+    ): Boolean = isRefreshing || FavoritesProfileHeaderHelper.shouldShowSyncIndicator(authUser, isSyncing)
+}
 
 /**
  * Main Favorites Screen presenting the list of saved EV charging stations
@@ -186,6 +210,19 @@ fun FavoritesScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
+            val portraitStations = (uiState as? FavoritesUiState.Success)?.stations.orEmpty()
+            var hasTriggeredEnrichment by remember { mutableStateOf(false) }
+            LaunchedEffect(portraitStations.isNotEmpty()) {
+                if (FavoritesScreenHelper.shouldTriggerEnrichmentOnTabActivation(
+                        stations = portraitStations,
+                        hasTriggeredForCurrentActivation = hasTriggeredEnrichment
+                    )
+                ) {
+                    hasTriggeredEnrichment = true
+                    onEnrichFavorites?.invoke()
+                }
+            }
+
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 topBar = {
@@ -454,7 +491,11 @@ private fun FavoritesListContent(
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = isRefreshing,
+            visible = FavoritesScreenHelper.shouldShowTopProgressBar(
+                isRefreshing = isRefreshing,
+                isSyncing = isSyncing,
+                authUser = authUser
+            ),
             enter = fadeIn(),
             exit = fadeOut()
         ) {

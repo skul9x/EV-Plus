@@ -5,8 +5,11 @@ import com.evcs.favorites.data.repository.EvcsTelemetryRepository
 import com.evcs.favorites.domain.StationPortStatus
 import com.evcs.favorites.domain.StationTelemetryParser
 import com.evcs.favorites.domain.filter.hasDcPorts
+import com.evcs.favorites.domain.photo.StationPhotoProvider
+import com.evcs.favorites.domain.photo.Tier1EvcsStationPhotoProvider
 import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.ui.state.StationDetailUiState
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -36,9 +39,14 @@ class StationDetailCoordinator(
     private val photoResolver: EvcsStationNameResolver? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val statsTimeoutMs: Long = 3000L
+    private val statsTimeoutMs: Long = 3000L,
+    private val photoProvider: StationPhotoProvider? = null,
+    private val onPhotosResolved: (suspend (Station, List<String>) -> Unit)? = null
 ) {
     private val resolver: EvcsStationNameResolver = photoResolver ?: EvcsStationNameResolver()
+    private val effectivePhotoProvider: StationPhotoProvider =
+        photoProvider ?: Tier1EvcsStationPhotoProvider(resolver)
+    private val photoResolutionGeneration = AtomicLong(0L)
 
     private val _stationDetailState = MutableStateFlow(StationDetailUiState())
     val stationDetailState: StateFlow<StationDetailUiState> = _stationDetailState.asStateFlow()
@@ -88,6 +96,7 @@ class StationDetailCoordinator(
             station = station,
             isLoadingTelemetry = true,
             isLoadingStats = true,
+            isLoadingPhotos = station.images.isEmpty(),
             isRefreshing = false,
             portStatuses = initialPorts
         )
@@ -117,6 +126,7 @@ class StationDetailCoordinator(
                 isRefreshing = true,
                 isLoadingTelemetry = true,
                 isLoadingStats = true,
+                isLoadingPhotos = currentStation.images.isEmpty(),
                 error = null
             )
         }
@@ -134,6 +144,7 @@ class StationDetailCoordinator(
      * Dismisses the detail sheet, cancelling any active network jobs and resetting state.
      */
     fun dismissStationDetail() {
+        photoResolutionGeneration.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
         photoJob?.cancel()
@@ -143,18 +154,28 @@ class StationDetailCoordinator(
 
     /**
      * Updates the currently displayed station in the detail state while preserving
-     * active telemetry, port statuses, and rating.
+     * active telemetry, port statuses, rating, and previously resolved photos.
      */
     fun updateStation(updatedStation: Station) {
         _stationDetailState.update { current ->
             val cur = current.station ?: return@update current
             if (cur.id.equals(updatedStation.id, ignoreCase = true)) {
+                val preservedImages = if (updatedStation.images.isNotEmpty()) {
+                    updatedStation.images
+                } else {
+                    cur.images
+                }
+                val preservedImage = updatedStation.image ?: cur.image ?: preservedImages.firstOrNull()
+                val mergedStation = updatedStation.copy(
+                    images = preservedImages,
+                    image = preservedImage
+                )
                 current.copy(
-                    station = updatedStation,
+                    station = mergedStation,
                     portStatuses = if (current.portStatuses.isNotEmpty()) {
                         current.portStatuses
                     } else {
-                        deriveInitialPortStatuses(updatedStation)
+                        deriveInitialPortStatuses(mergedStation)
                     }
                 )
             } else {
@@ -164,29 +185,65 @@ class StationDetailCoordinator(
     }
 
     private fun launchPhotoResolution(station: Station) {
-        if (station.images.isEmpty()) {
-            photoJob = coroutineScope.launch(ioDispatcher) {
-                try {
-                    val resolvedPhotos = resolver.resolveStationPhotos(station)
-                    if (resolvedPhotos.isNotEmpty()) {
-                        _stationDetailState.update { current ->
-                            val curStation = current.station
-                            if (curStation != null && curStation.id.equals(station.id, ignoreCase = true)) {
-                                current.copy(
-                                    station = curStation.copy(
-                                        images = resolvedPhotos,
-                                        image = resolvedPhotos.firstOrNull()
-                                    )
+        if (station.images.isNotEmpty()) {
+            _stationDetailState.update { current ->
+                if (current.station?.id?.equals(station.id, ignoreCase = true) == true) {
+                    current.copy(isLoadingPhotos = false)
+                } else {
+                    current
+                }
+            }
+            return
+        }
+
+        val generation = photoResolutionGeneration.incrementAndGet()
+        _stationDetailState.update { current ->
+            if (current.station?.id?.equals(station.id, ignoreCase = true) == true) {
+                current.copy(isLoadingPhotos = true)
+            } else {
+                current
+            }
+        }
+
+        photoJob = coroutineScope.launch(ioDispatcher) {
+            try {
+                val resolvedPhotos = effectivePhotoProvider.resolvePhotos(station)
+                if (resolvedPhotos.isNotEmpty()) {
+                    _stationDetailState.update { current ->
+                        val curStation = current.station
+                        if (curStation != null && curStation.id.equals(station.id, ignoreCase = true)) {
+                            current.copy(
+                                isLoadingPhotos = false,
+                                station = curStation.copy(
+                                    images = resolvedPhotos,
+                                    image = resolvedPhotos.firstOrNull()
                                 )
-                            } else {
-                                current
-                            }
+                            )
+                        } else {
+                            current
                         }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Graceful resilience: retain existing station state without crashing
+                    try {
+                        onPhotosResolved?.invoke(station, resolvedPhotos)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Graceful resilience: do not fail detail state if write-back fails
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Graceful resilience: retain existing station state without crashing
+            } finally {
+                _stationDetailState.update { current ->
+                    if (photoResolutionGeneration.get() == generation &&
+                        current.station?.id?.equals(station.id, ignoreCase = true) == true
+                    ) {
+                        current.copy(isLoadingPhotos = false)
+                    } else {
+                        current
+                    }
                 }
             }
         }

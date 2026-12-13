@@ -53,6 +53,7 @@ import com.evcs.favorites.ui.components.FavoritesProfileHeader
 import com.evcs.favorites.ui.components.NativeStationDetailContent
 import com.evcs.favorites.ui.components.StationCard
 import com.evcs.favorites.ui.layout.AdaptiveLayoutHelper
+import com.evcs.favorites.ui.screens.FavoritesScreenHelper
 import com.evcs.favorites.ui.state.FavoritesUiState
 import com.evcs.favorites.ui.state.StationDetailUiState
 import com.evcs.favorites.ui.theme.AppIcons
@@ -96,9 +97,15 @@ fun FavoritesLandscapeScreen(
     val stations = (uiState as? FavoritesUiState.Success)?.stations ?: emptyList()
     var hasAutoSelected by rememberSaveable { mutableStateOf(false) }
 
-    // Trigger on-demand live telemetry enrichment if data contains unverified stations
-    LaunchedEffect(stations) {
-        if (stations.isNotEmpty() && stations.any { !it.hasLiveTelemetry }) {
+    // Trigger TTL-throttled live telemetry enrichment on tab activation regardless of stale hasLiveTelemetry flags
+    var hasTriggeredEnrichment by remember { mutableStateOf(false) }
+    LaunchedEffect(stations.isNotEmpty()) {
+        if (FavoritesScreenHelper.shouldTriggerEnrichmentOnTabActivation(
+                stations = stations,
+                hasTriggeredForCurrentActivation = hasTriggeredEnrichment
+            )
+        ) {
+            hasTriggeredEnrichment = true
             onEnrichFavorites?.invoke()
         }
     }
@@ -141,9 +148,14 @@ fun FavoritesLandscapeScreen(
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     val isRefreshing = (uiState as? FavoritesUiState.Success)?.isRefreshing == true || uiState is FavoritesUiState.Loading
+                    val showProgressBar = FavoritesScreenHelper.shouldShowTopProgressBar(
+                        isRefreshing = isRefreshing,
+                        isSyncing = isSyncing,
+                        authUser = authUser
+                    )
 
                     AnimatedVisibility(
-                        visible = isRefreshing || isSyncing,
+                        visible = showProgressBar,
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {

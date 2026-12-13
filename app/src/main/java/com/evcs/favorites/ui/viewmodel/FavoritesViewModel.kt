@@ -20,9 +20,13 @@ import com.evcs.favorites.ui.state.StationDetailUiState
 import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.domain.location.DistanceCalculator
 import com.evcs.favorites.domain.location.LocationService
+import com.evcs.favorites.domain.photo.StationPhotoProvider
 import com.evcs.favorites.data.model.PowerPort
 import com.evcs.favorites.domain.StationPortStatus
+import com.evcs.favorites.domain.filter.hasDcPorts
+import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.ui.state.FavoritesUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,9 +36,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToLong
 
@@ -54,7 +60,9 @@ class FavoritesViewModel(
     private val routingCoordinator: MultiTierRoutingCoordinator = MultiTierRoutingCoordinator(),
     telemetryRepository: EvcsTelemetryRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val stationNameResolver: EvcsStationNameResolver? = null,
+    private val photoProvider: StationPhotoProvider? = null
 ) : ViewModel() {
 
     val authState: StateFlow<AuthState> = authService?.authState ?: MutableStateFlow(AuthState.Unauthenticated)
@@ -68,8 +76,13 @@ class FavoritesViewModel(
     val stationDetailCoordinator: StationDetailCoordinator = StationDetailCoordinator(
         coroutineScope = viewModelScope,
         telemetryRepository = telemetryRepo,
+        photoResolver = stationNameResolver,
         ioDispatcher = ioDispatcher,
-        mainDispatcher = dispatcher
+        mainDispatcher = dispatcher,
+        photoProvider = photoProvider,
+        onPhotosResolved = { station, images ->
+            persistResolvedFavoritePhotos(station.id, images)
+        }
     )
 
     val stationDetailState: StateFlow<StationDetailUiState> = stationDetailCoordinator.stationDetailState
@@ -77,6 +90,7 @@ class FavoritesViewModel(
     private val _uiState = MutableStateFlow<FavoritesUiState>(FavoritesUiState.Loading)
     val uiState: StateFlow<FavoritesUiState> = _uiState.asStateFlow()
     val isLoggedIn: StateFlow<Boolean> = authEngine.isLoggedIn
+    val isSyncing: StateFlow<Boolean> = repository.isSyncing
 
     private val _selectedStationForDetail = MutableStateFlow<Station?>(null)
     val selectedStationForDetail: StateFlow<Station?> = _selectedStationForDetail.asStateFlow()
@@ -144,6 +158,7 @@ class FavoritesViewModel(
     private val removeJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     private val telemetrySemaphore = Semaphore(3)
+    private val telemetryLastEnrichedAt = ConcurrentHashMap<String, Long>()
     var telemetryEnrichmentJob: Job? = null
         private set
 
@@ -172,7 +187,13 @@ class FavoritesViewModel(
 
         // Observe shared repository favorites state for two-way synchronization
         viewModelScope.launch(dispatcher) {
+            var isFirstRepoEmission = true
             repository.favoritesState.collect { repoStations ->
+                val wasFirstEmission = isFirstRepoEmission
+                isFirstRepoEmission = false
+                if (wasFirstEmission && repoStations.isEmpty()) {
+                    return@collect
+                }
                 val coords = locationService?.latestCoordinates ?: currentCoordinates
                 val userLat = coords?.first
                 val userLon = coords?.second
@@ -186,43 +207,59 @@ class FavoritesViewModel(
                 _uiState.update { currentState ->
                     hasNewStations = false
                     stationsToEnrich = null
-                    if (currentState !is FavoritesUiState.Success) {
-                        return@update currentState
-                    }
-
-                    val existingMap = currentState.stations.associateBy { it.id }
-                    val currentIds = existingMap.keys
-                    val repoIds = repoStations.map { it.id }.toSet()
-
-                    if ((repoIds - currentIds).isNotEmpty()) {
-                        hasNewStations = true
-                    }
-
-                    val mergedStations = repoStations.map { repoStation ->
-                        val existing = existingMap[repoStation.id]
-                        if (existing != null) {
-                            repoStation.copy(
-                                drivingMetrics = existing.drivingMetrics ?: repoStation.drivingMetrics,
-                                distanceKm = existing.distanceKm ?: repoStation.distanceKm
+                    when (currentState) {
+                        is FavoritesUiState.Loading -> {
+                            if (repoStations.isEmpty()) {
+                                return@update currentState
+                            }
+                            hasNewStations = true
+                            val stationsWithDistances = if (userLat != null && userLon != null) {
+                                DistanceCalculator.attachDistances(repoStations, userLat, userLon)
+                            } else {
+                                repoStations
+                            }
+                            val sortedStations = sortStations(stationsWithDistances)
+                            stationsToEnrich = sortedStations
+                            FavoritesUiState.Success(
+                                stations = sortedStations,
+                                selectedStationForDetail = sortedStations.find { it.id == _selectedStationForDetail.value?.id }
+                                    ?: _selectedStationForDetail.value
                             )
-                        } else {
-                            repoStation
                         }
+                        is FavoritesUiState.Success -> {
+                            val existingMap = currentState.stations.associateBy { it.id }
+                            val currentIds = existingMap.keys
+                            val repoIds = repoStations.map { it.id }.toSet()
+
+                            if ((repoIds - currentIds).isNotEmpty()) {
+                                hasNewStations = true
+                            }
+
+                            val mergedStations = repoStations.map { repoStation ->
+                                val existing = existingMap[repoStation.id]
+                                if (existing != null) {
+                                    mergeRepoStationWithInMemory(repoStation, existing)
+                                } else {
+                                    repoStation
+                                }
+                            }
+
+                            val stationsWithDistances = if (userLat != null && userLon != null) {
+                                DistanceCalculator.attachDistances(mergedStations, userLat, userLon)
+                            } else {
+                                mergedStations
+                            }
+
+                            val sortedStations = sortStations(stationsWithDistances)
+                            stationsToEnrich = sortedStations
+
+                            currentState.copy(
+                                stations = sortedStations,
+                                selectedStationForDetail = sortedStations.find { it.id == currentState.selectedStationForDetail?.id }
+                            )
+                        }
+                        else -> return@update currentState
                     }
-
-                    val stationsWithDistances = if (userLat != null && userLon != null) {
-                        DistanceCalculator.attachDistances(mergedStations, userLat, userLon)
-                    } else {
-                        mergedStations
-                    }
-
-                    val sortedStations = sortStations(stationsWithDistances)
-                    stationsToEnrich = sortedStations
-
-                    currentState.copy(
-                        stations = sortedStations,
-                        selectedStationForDetail = sortedStations.find { it.id == currentState.selectedStationForDetail?.id }
-                    )
                 }
 
                 val currentDetail = _selectedStationForDetail.value
@@ -237,6 +274,7 @@ class FavoritesViewModel(
                 }
 
                 if (hasNewStations && stationsToEnrich != null) {
+                    enrichFavoritesWithTelemetry(stationsToEnrich)
                     if (userLat != null && userLon != null) {
                         executeRoutingPipeline(
                             stations = stationsToEnrich!!,
@@ -426,8 +464,8 @@ class FavoritesViewModel(
                         selectedStationForDetail = _selectedStationForDetail.value
                     )
 
-                    // Trigger on-demand live telemetry enrichment
-                    enrichFavoritesWithTelemetry(step1Stations)
+                    // Trigger on-demand live telemetry enrichment bypassing TTL on explicit refresh
+                    enrichFavoritesWithTelemetry(step1Stations, forceRefresh = true)
 
                     if (userLat != null && userLon != null) {
                         executeRoutingPipeline(
@@ -495,29 +533,17 @@ class FavoritesViewModel(
                 forceRefresh = forceRefresh
             )
 
-            val enrichedStations = stations.map { station ->
-                val metrics = metricsMap[station.id]
-                if (metrics != null) {
-                    station.copy(drivingMetrics = metrics)
-                } else {
-                    station
-                }
-            }
-
-            // Two-Way Station Synchronization: propagate routing metrics to active detail sheet if open
-            val currentDetailStation = stationDetailCoordinator.stationDetailState.value.station
-            if (currentDetailStation != null) {
-                enrichedStations.find { it.id.equals(currentDetailStation.id, ignoreCase = true) }?.let { enriched ->
-                    stationDetailCoordinator.updateStation(enriched)
-                }
-            }
-
-            val sortedStations = withContext(defaultDispatcher) {
-                sortStations(enrichedStations)
-            }
-
             _uiState.update { currentState ->
                 if (currentState is FavoritesUiState.Success) {
+                    val patchedStations = currentState.stations.map { station ->
+                        val metrics = metricsMap[station.id]
+                        if (metrics != null) {
+                            station.copy(drivingMetrics = metrics)
+                        } else {
+                            station
+                        }
+                    }
+                    val sortedStations = sortStations(patchedStations)
                     currentState.copy(
                         stations = sortedStations,
                         selectedStationForDetail = sortedStations.find { it.id == currentState.selectedStationForDetail?.id }
@@ -525,6 +551,21 @@ class FavoritesViewModel(
                     )
                 } else {
                     currentState
+                }
+            }
+
+            // Two-Way Station Synchronization: propagate routing metrics to active detail sheet if open
+            val latestStations = (_uiState.value as? FavoritesUiState.Success)?.stations
+            val currentDetailStation = stationDetailCoordinator.stationDetailState.value.station
+            if (currentDetailStation != null && latestStations != null) {
+                latestStations.find { it.id.equals(currentDetailStation.id, ignoreCase = true) }?.let { enriched ->
+                    stationDetailCoordinator.updateStation(enriched)
+                }
+            }
+            val currentSelected = _selectedStationForDetail.value
+            if (currentSelected != null && latestStations != null) {
+                latestStations.find { it.id == currentSelected.id }?.let { updated ->
+                    _selectedStationForDetail.value = updated
                 }
             }
         }
@@ -781,36 +822,98 @@ class FavoritesViewModel(
 
     /**
      * Enriches favorite stations with live charging telemetry (powers, totalAvailablePlugs, totalPlugs)
-     * using a Semaphore(3) throttler to protect cellular bandwidth.
+     * using a Semaphore(3) throttler to protect cellular bandwidth, TTL freshness gating,
+     * and per-station HERE EV API fallback.
      */
-    fun enrichFavoritesWithTelemetry(stations: List<Station>? = null): Job {
+    fun enrichFavoritesWithTelemetry(
+        stations: List<Station>? = null,
+        forceRefresh: Boolean = false
+    ): Job {
         telemetryEnrichmentJob?.cancel()
         val job = viewModelScope.launch(ioDispatcher) {
             val currentSuccess = _uiState.value as? FavoritesUiState.Success
             val targetStations = stations ?: currentSuccess?.stations ?: return@launch
             if (targetStations.isEmpty()) return@launch
 
-            val enrichmentJobs = targetStations.map { station ->
-                launch {
-                    telemetrySemaphore.withPermit {
-                        try {
-                            val snapshotResult = telemetryRepo.fetchStationTelemetrySnapshot(station)
-                            if (snapshotResult.isSuccess) {
-                                val snapshot = snapshotResult.getOrThrow()
-                                val portStatuses = snapshot.portStatuses
-                                if (portStatuses.isNotEmpty()) {
-                                    withContext(dispatcher) {
-                                        updateStationWithTelemetry(station.id, portStatuses)
+            val now = timeProvider()
+            val stationsToQuery = if (forceRefresh) {
+                targetStations
+            } else {
+                targetStations.filter { st ->
+                    val lastAt = telemetryLastEnrichedAt[st.id]
+                    lastAt == null || (now - lastAt) >= TELEMETRY_TTL_MS
+                }
+            }
+            if (stationsToQuery.isEmpty()) return@launch
+
+            supervisorScope {
+                val enrichmentJobs = stationsToQuery.map { station ->
+                    launch {
+                        telemetrySemaphore.withPermit {
+                            try {
+                                val isHereStation = station.id.startsWith("here_", ignoreCase = true)
+                                val isAcOnly = station.powers.isNotEmpty() && !station.hasDcPorts()
+
+                                var resolvedPorts: List<StationPortStatus>? = null
+
+                                if (!isHereStation && !isAcOnly) {
+                                    val snapshotResult = telemetryRepo.fetchStationTelemetrySnapshot(station)
+                                    if (snapshotResult.isSuccess) {
+                                        val portStatuses = snapshotResult.getOrThrow().portStatuses
+                                        if (portStatuses.isNotEmpty()) {
+                                            resolvedPorts = portStatuses
+                                        }
                                     }
                                 }
+
+                                if (resolvedPorts.isNullOrEmpty()) {
+                                    val hereClient = repository.hereEvApiClient
+                                    if (hereClient != null && (station.latitude != 0.0 || station.longitude != 0.0)) {
+                                        val hereResult = hereClient.fetchStationById(
+                                            stationId = station.id,
+                                            latitude = station.latitude,
+                                            longitude = station.longitude,
+                                            radiusMeters = 1000,
+                                            dcOnly = false
+                                        )
+                                        if (hereResult.isSuccess) {
+                                            val hereStation = hereResult.getOrNull()
+                                            val herePorts = hereStation?.powers?.mapNotNull { power ->
+                                                val kw = (power.typeWatts / 1000).toInt()
+                                                if (kw > 0 && power.totalPlugs > 0) {
+                                                    StationPortStatus(
+                                                        kw = kw,
+                                                        availablePorts = power.availablePlugs,
+                                                        totalPorts = power.totalPlugs,
+                                                        busyCount = maxOf(0, power.totalPlugs - power.availablePlugs)
+                                                    )
+                                                } else {
+                                                    null
+                                                }
+                                            }.orEmpty()
+                                            if (herePorts.isNotEmpty()) {
+                                                resolvedPorts = herePorts
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!resolvedPorts.isNullOrEmpty()) {
+                                    withContext(dispatcher) {
+                                        updateStationWithTelemetry(station.id, resolvedPorts)
+                                    }
+                                    telemetryLastEnrichedAt[station.id] = timeProvider()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Non-blocking for resilient local display
                             }
-                        } catch (_: Exception) {
-                            // Non-blocking for resilient local display
                         }
                     }
                 }
+                enrichmentJobs.joinAll()
             }
-            enrichmentJobs.joinAll()
         }
         telemetryEnrichmentJob = job
         return job
@@ -819,10 +922,12 @@ class FavoritesViewModel(
     /**
      * Triggers live enrichment upon favorites tab activation.
      */
-    fun onFavoritesTabActivated(): Job = enrichFavoritesWithTelemetry()
+    fun onFavoritesTabActivated(): Job = enrichFavoritesWithTelemetry(forceRefresh = false)
 
     /**
      * Atomically updates a station in UI state with live telemetry port statuses.
+     * Reconciles all reported kW tiers (updating existing tiers and inserting new tiers sorted descending)
+     * and updates depotStatus coherently.
      */
     fun updateStationWithTelemetry(stationId: String, portStatuses: List<StationPortStatus>) {
         val totalAvailable = portStatuses.sumOf { it.availablePorts }
@@ -834,8 +939,10 @@ class FavoritesViewModel(
                 if (station.id == stationId) {
                     val updatedPowers = if (station.powers.isNotEmpty()) {
                         val portMap = portStatuses.associateBy { it.kw }
-                        station.powers.map { power ->
+                        val existingKws = mutableSetOf<Int>()
+                        val mergedExisting = station.powers.map { power ->
                             val kw = (power.typeWatts / 1000).toInt()
+                            existingKws.add(kw)
                             val matchingStatus = portMap[kw]
                             if (matchingStatus != null) {
                                 power.copy(
@@ -847,8 +954,20 @@ class FavoritesViewModel(
                                 power
                             }
                         }
+                        val newlyDiscovered = portStatuses
+                            .filter { it.kw !in existingKws }
+                            .map { status ->
+                                PowerPort(
+                                    typeWatts = status.kw * 1000L,
+                                    label = "${status.kw}kW",
+                                    availablePlugs = status.availablePorts,
+                                    totalPlugs = status.totalPorts,
+                                    displayString = "${status.kw}kW: trống ${status.availablePorts}/${status.totalPorts} cổng"
+                                )
+                            }
+                        (mergedExisting + newlyDiscovered).sortedByDescending { it.typeWatts }
                     } else {
-                        portStatuses.map { status ->
+                        portStatuses.sortedByDescending { it.kw }.map { status ->
                             PowerPort(
                                 typeWatts = status.kw * 1000L,
                                 label = "${status.kw}kW",
@@ -858,10 +977,20 @@ class FavoritesViewModel(
                             )
                         }
                     }
+
+                    val updatedDepotStatus = when {
+                        station.depotStatus.equals("Maintaining", ignoreCase = true) ||
+                            station.depotStatus.equals("OutOfService", ignoreCase = true) -> station.depotStatus
+                        totalAvailable > 0 -> "Normal"
+                        totalPlugs > 0 -> "Occupied"
+                        else -> station.depotStatus
+                    }
+
                     station.copy(
                         powers = updatedPowers,
                         totalAvailablePlugs = totalAvailable,
-                        totalPlugs = totalPlugs
+                        totalPlugs = totalPlugs,
+                        depotStatus = updatedDepotStatus
                     )
                 } else {
                     station
@@ -893,6 +1022,92 @@ class FavoritesViewModel(
         }
     }
 
+    private fun persistResolvedFavoritePhotos(stationId: String, images: List<String>) {
+        if (images.isEmpty()) return
+
+        _uiState.update { currentState ->
+            if (currentState !is FavoritesUiState.Success) return@update currentState
+            val updatedStations = currentState.stations.map { station ->
+                if (station.id.equals(stationId, ignoreCase = true) && station.images.isEmpty()) {
+                    station.copy(
+                        images = images,
+                        image = station.image ?: images.firstOrNull()
+                    )
+                } else {
+                    station
+                }
+            }
+            val updatedSelected = currentState.selectedStationForDetail?.let { selected ->
+                updatedStations.find { it.id.equals(selected.id, ignoreCase = true) } ?: selected
+            }
+            currentState.copy(
+                stations = updatedStations,
+                selectedStationForDetail = updatedSelected
+            )
+        }
+
+        _selectedStationForDetail.update { currentSelected ->
+            if (currentSelected != null && currentSelected.id.equals(stationId, ignoreCase = true) && currentSelected.images.isEmpty()) {
+                currentSelected.copy(
+                    images = images,
+                    image = currentSelected.image ?: images.firstOrNull()
+                )
+            } else {
+                currentSelected
+            }
+        }
+
+        viewModelScope.launch(ioDispatcher) {
+            repository.updateFavoriteStationPhotos(stationId, images)
+        }
+    }
+
+    private fun mergeRepoStationWithInMemory(repoStation: Station, existing: Station): Station {
+        val keepExistingTelemetry = existing.hasLiveTelemetry && !repoStation.hasLiveTelemetry
+        val mergedPowers = when {
+            keepExistingTelemetry -> existing.powers
+            repoStation.powers.isNotEmpty() -> repoStation.powers
+            else -> existing.powers
+        }
+        val mergedAvailable = when {
+            keepExistingTelemetry -> existing.totalAvailablePlugs
+            repoStation.hasLiveTelemetry -> repoStation.totalAvailablePlugs
+            else -> existing.totalAvailablePlugs
+        }
+        val mergedTotal = when {
+            keepExistingTelemetry -> existing.totalPlugs
+            repoStation.hasLiveTelemetry -> repoStation.totalPlugs
+            else -> existing.totalPlugs
+        }
+        val mergedDepotStatus = when {
+            keepExistingTelemetry -> existing.depotStatus
+            !repoStation.depotStatus.equals("Unknown", ignoreCase = true) -> repoStation.depotStatus
+            else -> existing.depotStatus
+        }
+        val mergedImages = repoStation.images.ifEmpty { existing.images }
+        val mergedImage = repoStation.image ?: existing.image ?: mergedImages.firstOrNull()
+        val mergedName = if (
+            EvcsStationNameResolver.isGenericStationName(repoStation.name) &&
+            !EvcsStationNameResolver.isGenericStationName(existing.name)
+        ) {
+            existing.name
+        } else {
+            repoStation.name.ifBlank { existing.name }
+        }
+        return repoStation.copy(
+            name = mergedName,
+            address = repoStation.address.ifBlank { existing.address },
+            powers = mergedPowers,
+            totalAvailablePlugs = mergedAvailable,
+            totalPlugs = mergedTotal,
+            depotStatus = mergedDepotStatus,
+            images = mergedImages,
+            image = mergedImage,
+            drivingMetrics = existing.drivingMetrics ?: repoStation.drivingMetrics,
+            distanceKm = existing.distanceKm ?: repoStation.distanceKm
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
         favoritesLoadJob?.cancel()
@@ -904,6 +1119,7 @@ class FavoritesViewModel(
 
     companion object {
         const val CACHE_TTL_MS = 180_000L // 3 minutes
+        const val TELEMETRY_TTL_MS = 60_000L // 60 seconds
         const val MIN_DISPLACEMENT_METERS = 20.0
         const val MAX_DISPLACEMENT_METERS = 200.0
         const val MAX_CANDIDATE_STATIONS = 10
@@ -917,7 +1133,9 @@ class FavoritesViewModel(
             routingCoordinator: MultiTierRoutingCoordinator = MultiTierRoutingCoordinator(),
             telemetryRepository: EvcsTelemetryRepository? = null,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
+            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+            stationNameResolver: EvcsStationNameResolver? = null,
+            photoProvider: StationPhotoProvider? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -931,7 +1149,9 @@ class FavoritesViewModel(
                     routingCoordinator = routingCoordinator,
                     telemetryRepository = telemetryRepository,
                     ioDispatcher = ioDispatcher,
-                    defaultDispatcher = defaultDispatcher
+                    defaultDispatcher = defaultDispatcher,
+                    stationNameResolver = stationNameResolver,
+                    photoProvider = photoProvider
                 ) as T
             }
         }

@@ -208,25 +208,90 @@ class FakeFirestoreFavoritesDataSource(
     }
 }
 
+private const val MILLIS_THRESHOLD_SECONDS = 10_000_000_000L
+
+/**
+ * Normalizes a Unix timestamp to seconds. Legacy records emitted in milliseconds
+ * (exceeding [MILLIS_THRESHOLD_SECONDS]) are safely converted to seconds.
+ */
+internal fun normalizeTimestampSeconds(rawTimestamp: Long): Long {
+    if (rawTimestamp <= 0L) return 0L
+    return if (rawTimestamp > MILLIS_THRESHOLD_SECONDS) rawTimestamp / 1000L else rawTimestamp
+}
+
+/**
+ * Detects legacy volatile availability strings previously written into `summary`
+ * (e.g. `"Trống 3/4 cổng sạc DC"`, `"Không có súng sạc DC"`).
+ */
+internal fun isVolatileAvailabilitySummary(value: String?): Boolean {
+    val trimmed = value?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    return (trimmed.startsWith("Trống ", ignoreCase = true) && trimmed.contains("cổng", ignoreCase = true)) ||
+        trimmed.startsWith("Không có súng sạc", ignoreCase = true)
+}
+
+/**
+ * Normalizes `summary` and `workingTimeDescription` into coherent operating-hours metadata,
+ * degrading legacy volatile slot-count summaries to `"24/7"` when `working_time` is absent.
+ */
+internal fun normalizeOperatingSummary(
+    rawSummary: String?,
+    rawWorkingTime: String?
+): Pair<String, String> {
+    val cleanWorking = rawWorkingTime?.trim()?.takeIf { it.isNotEmpty() && !isVolatileAvailabilitySummary(it) }
+    val cleanSummary = rawSummary?.trim()?.takeIf { it.isNotEmpty() && !isVolatileAvailabilitySummary(it) }
+    val resolvedSummary = cleanSummary ?: cleanWorking ?: "24/7"
+    val resolvedWorking = cleanWorking ?: resolvedSummary.ifBlank { "24/7" }
+    return resolvedSummary to resolvedWorking
+}
+
+/**
+ * Returns true if the raw Firestore document contains unmigrated legacy entries
+ * (scalar timestamps, millisecond `added_at`, missing `is_public`, or volatile `summary`).
+ */
+internal fun hasLegacyFavoritesFields(documentData: Map<String, Any>?): Boolean {
+    if (documentData == null) return false
+    @Suppress("UNCHECKED_CAST")
+    val rawFavorites = documentData["favorites"] as? Map<String, Any> ?: return false
+    return rawFavorites.values.any { value ->
+        when (value) {
+            is Number -> true
+            is Map<*, *> -> {
+                val rawAddedAt = (value["added_at"] as? Number)?.toLong() ?: 0L
+                val rawSummary = value["summary"] as? String
+                rawAddedAt > MILLIS_THRESHOLD_SECONDS ||
+                    !value.containsKey("is_public") ||
+                    isVolatileAvailabilitySummary(rawSummary)
+            }
+            else -> false
+        }
+    }
+}
+
 /**
  * Converts a domain [Station] to a map suitable for Cloud Firestore storage.
  */
 fun Station.toFirestoreMap(fallbackTimestamp: Long = System.currentTimeMillis() / 1000L): Map<String, Any> {
-    val timestamp = if (addedAt > 0L) addedAt else fallbackTimestamp
+    val normalizedAddedAt = normalizeTimestampSeconds(addedAt)
+    val normalizedFallback = normalizeTimestampSeconds(fallbackTimestamp).takeIf { it > 0L }
+        ?: (System.currentTimeMillis() / 1000L)
+    val timestamp = if (normalizedAddedAt > 0L) normalizedAddedAt else normalizedFallback
+    val (cleanSummary, cleanWorkingTime) = normalizeOperatingSummary(summary, workingTimeDescription)
     return mapOf(
         "added_at" to timestamp,
         "name" to name,
         "address" to address,
         "lat" to latitude,
         "lon" to longitude,
-        "summary" to summary,
+        "summary" to cleanSummary,
         "connectors" to connectors,
         "images" to images,
         "total_plugs" to totalPlugs,
         "total_available_plugs" to totalAvailablePlugs,
         "depot_status" to depotStatus,
+        "is_public" to isPublic,
         "is_free_parking" to isFreeParking,
-        "working_time" to workingTimeDescription,
+        "working_time" to cleanWorkingTime,
         "evse" to evse,
         "powers" to powers.map { power ->
             mapOf(
@@ -257,20 +322,23 @@ fun parseFirestoreFavoritesDocument(
     return rawFavorites.mapNotNull { (stationId, value) ->
         when (value) {
             is Map<*, *> -> {
-                val addedAt = (value["added_at"] as? Number)?.toLong() ?: 0L
+                val addedAt = normalizeTimestampSeconds((value["added_at"] as? Number)?.toLong() ?: 0L)
                 val name = value["name"] as? String ?: stationId
                 val address = value["address"] as? String ?: ""
                 val lat = (value["lat"] as? Number)?.toDouble()
                     ?: (value["latitude"] as? Number)?.toDouble() ?: 0.0
                 val lon = (value["lon"] as? Number)?.toDouble()
                     ?: (value["longitude"] as? Number)?.toDouble() ?: 0.0
-                val summary = value["summary"] as? String ?: "24/7"
+                val (summary, workingTime) = normalizeOperatingSummary(
+                    rawSummary = value["summary"] as? String,
+                    rawWorkingTime = value["working_time"] as? String
+                )
                 val connectors = value["connectors"] as? String ?: ""
                 val images = (value["images"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
 
                 val depotStatus = value["depot_status"] as? String ?: "Normal"
+                val isPublic = value["is_public"] as? Boolean ?: true
                 val isFreeParking = value["is_free_parking"] as? Boolean ?: true
-                val workingTime = value["working_time"] as? String ?: if (summary.isNotBlank()) summary else "24/7"
                 val evse = value["evse"] as? String ?: "VinFast"
 
                 val rawPowers = value["powers"] as? List<*>
@@ -310,16 +378,22 @@ fun parseFirestoreFavoritesDocument(
                     images = images,
                     image = images.firstOrNull(),
                     addedAt = addedAt,
+                    isPublic = isPublic,
                     isFreeParking = isFreeParking,
                     workingTimeDescription = workingTime,
                     evse = evse
                 )
             }
             is Number -> {
-                val addedAt = value.toLong()
+                val addedAt = normalizeTimestampSeconds(value.toLong())
                 val cached = localCacheFallback[stationId]
                 if (cached != null) {
-                    cached.copy(addedAt = addedAt)
+                    val (cleanSummary, cleanWorking) = normalizeOperatingSummary(cached.summary, cached.workingTimeDescription)
+                    cached.copy(
+                        addedAt = addedAt,
+                        summary = cleanSummary,
+                        workingTimeDescription = cleanWorking
+                    )
                 } else {
                     Station(
                         id = stationId,

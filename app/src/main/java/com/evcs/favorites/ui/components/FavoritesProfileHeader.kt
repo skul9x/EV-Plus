@@ -44,6 +44,15 @@ import com.evcs.favorites.ui.theme.StatusAvailable
 
 object FavoritesProfileHeaderHelper {
     fun isSignInButtonEnabled(isSigningIn: Boolean): Boolean = !isSigningIn
+
+    fun isAuthenticatedUser(authUser: AuthUser?): Boolean =
+        authUser != null && !authUser.isAnonymous
+
+    fun shouldShowSyncIndicator(authUser: AuthUser?, isSyncing: Boolean): Boolean =
+        isAuthenticatedUser(authUser) && isSyncing
+
+    fun shouldShowGuestSyncBanner(authUser: AuthUser?): Boolean =
+        !isAuthenticatedUser(authUser)
 }
 
 /**
@@ -62,7 +71,8 @@ fun FavoritesProfileHeader(
     isSigningIn: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val isAuthenticated = authUser != null && !authUser.isAnonymous
+    val isAuthenticated = FavoritesProfileHeaderHelper.isAuthenticatedUser(authUser)
+    val showSyncing = FavoritesProfileHeaderHelper.shouldShowSyncIndicator(authUser, isSyncing)
 
     Surface(
         modifier = modifier
@@ -213,7 +223,7 @@ fun FavoritesProfileHeader(
 
                         // Sync Status Indicator
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isSyncing) {
+                            if (showSyncing) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(10.dp),
                                     strokeWidth = 1.5.dp,

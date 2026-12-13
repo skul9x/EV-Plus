@@ -13,6 +13,7 @@ import com.evcs.favorites.domain.StationTelemetry
  * @param station Selected domain station model, or null if sheet is dismissed.
  * @param isLoadingTelemetry True while fetching ephemeral session tokens and live charging telemetry.
  * @param isLoadingStats True while fetching Socket.io 24h history and computing usage statistics.
+ * @param isLoadingPhotos True while asynchronously resolving station photos.
  * @param isRefreshing True during manual refresh / reload.
  * @param rating User star rating and review count from EVCS token handshake.
  * @param telemetry Live charging telemetry payload and busy kW distribution.
@@ -26,6 +27,7 @@ data class StationDetailUiState(
     val station: Station? = null,
     val isLoadingTelemetry: Boolean = false,
     val isLoadingStats: Boolean = false,
+    val isLoadingPhotos: Boolean = false,
     val isRefreshing: Boolean = false,
     val rating: StationRating? = null,
     val telemetry: StationTelemetry? = null,

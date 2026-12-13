@@ -12,20 +12,29 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,13 +58,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
+import com.evcs.favorites.ui.theme.AppIcons
+import com.evcs.favorites.ui.theme.EmeraldPrimary
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -143,6 +157,48 @@ object StationPhotoViewerHelper {
 }
 
 /**
+ * Pure Kotlin helper for Coil cache key determinism, localized accessibility descriptions,
+ * and automotive error/retry UX contracts shared between Carousel and Lightbox.
+ */
+object StationPhotoUxHelper {
+    const val MIN_RETRY_TOUCH_TARGET_DP = 48f
+
+    data class PhotoRetryUiSpec(
+        val message: String,
+        val retryLabel: String,
+        val minTouchTargetDp: Float = MIN_RETRY_TOUCH_TARGET_DP
+    )
+
+    fun buildCarouselMemoryCacheKey(stationId: String, index: Int, imageUrl: String): String {
+        val safeStation = stationId.ifBlank { "unknown" }
+        return "station_photo_thumb_${safeStation}_${index}_${imageUrl.hashCode()}"
+    }
+
+    fun buildLightboxMemoryCacheKey(stationId: String, index: Int, imageUrl: String): String {
+        val safeStation = stationId.ifBlank { "unknown" }
+        return "station_photo_full_${safeStation}_${index}_${imageUrl.hashCode()}"
+    }
+
+    fun buildCarouselContentDescription(stationName: String, page: Int, totalCount: Int): String {
+        val cleanName = stationName.ifBlank { "trạm sạc" }
+        return "Ảnh trạm sạc $cleanName (${page + 1}/$totalCount)"
+    }
+
+    fun buildLightboxContentDescription(stationName: String, page: Int, totalCount: Int): String {
+        val cleanName = stationName.ifBlank { "trạm sạc" }
+        return "Xem ảnh phóng to trạm sạc $cleanName (${page + 1}/$totalCount)"
+    }
+
+    fun resolveErrorUiSpec(): PhotoRetryUiSpec {
+        return PhotoRetryUiSpec(
+            message = "Không thể tải ảnh trạm sạc",
+            retryLabel = "Thử lại",
+            minTouchTargetDp = MIN_RETRY_TOUCH_TARGET_DP
+        )
+    }
+}
+
+/**
  * Full-screen interactive Lightbox dialog modal for station photos.
  *
  * Encapsulates:
@@ -160,6 +216,8 @@ object StationPhotoViewerHelper {
 fun StationPhotoViewerModal(
     images: List<String>,
     initialIndex: Int = 0,
+    stationId: String = "",
+    stationName: String = "",
     onDismiss: () -> Unit
 ) {
     if (images.isEmpty()) return
@@ -200,6 +258,10 @@ fun StationPhotoViewerModal(
             ) { page ->
                 ZoomablePhotoItem(
                     imageUrl = images[page],
+                    stationId = stationId,
+                    stationName = stationName,
+                    page = page,
+                    totalCount = images.size,
                     onDismissDrag = { deltaY ->
                         // Directly mutate offset state without launching a coroutine per drag delta
                         dismissOffsetY = (dismissOffsetY + deltaY).coerceAtLeast(0f)
@@ -273,12 +335,17 @@ fun StationPhotoViewerModal(
 @Composable
 private fun ZoomablePhotoItem(
     imageUrl: String,
+    stationId: String,
+    stationName: String,
+    page: Int,
+    totalCount: Int,
     onDismissDrag: (Float) -> Unit,
     onDismissDragEnd: () -> Unit
 ) {
     var rawScale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+    var retryAttempt by remember(imageUrl) { mutableIntStateOf(0) }
 
     val animatedScale by animateFloatAsState(
         targetValue = rawScale,
@@ -335,24 +402,94 @@ private fun ZoomablePhotoItem(
             contentAlignment = Alignment.Center
         ) {
             val context = LocalContext.current
-            val imageRequest = remember(imageUrl) {
+            val carouselCacheKey = remember(stationId, page, imageUrl) {
+                StationPhotoUxHelper.buildCarouselMemoryCacheKey(stationId, page, imageUrl)
+            }
+            val lightboxCacheKey = remember(stationId, page, imageUrl) {
+                StationPhotoUxHelper.buildLightboxMemoryCacheKey(stationId, page, imageUrl)
+            }
+            val imageRequest = remember(imageUrl, stationId, page, retryAttempt) {
                 ImageRequest.Builder(context)
                     .data(imageUrl)
+                    .memoryCacheKey(lightboxCacheKey)
+                    .placeholderMemoryCacheKey(carouselCacheKey)
                     .crossfade(true)
+                    .setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
                     .build()
             }
-            AsyncImage(
+            val errorSpec = remember { StationPhotoUxHelper.resolveErrorUiSpec() }
+            SubcomposeAsyncImage(
                 model = imageRequest,
-                contentDescription = "Station photo",
+                contentDescription = StationPhotoUxHelper.buildLightboxContentDescription(
+                    stationName = stationName,
+                    page = page,
+                    totalCount = totalCount
+                ),
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = animatedScale
-                        scaleY = animatedScale
-                        translationX = if (isPaging) 0f else panX
-                        translationY = if (isPaging) 0f else panY
+                modifier = Modifier.fillMaxSize(),
+                loading = {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = EmeraldPrimary)
                     }
+                },
+                error = {
+                    androidx.compose.foundation.layout.Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.CloudOff,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = errorSpec.message,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = { retryAttempt++ },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldPrimary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.heightIn(min = errorSpec.minTouchTargetDp.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = errorSpec.retryLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                },
+                success = {
+                    SubcomposeAsyncImageContent(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedScale
+                                scaleY = animatedScale
+                                translationX = if (isPaging) 0f else panX
+                                translationY = if (isPaging) 0f else panY
+                            }
+                    )
+                }
             )
         }
     }

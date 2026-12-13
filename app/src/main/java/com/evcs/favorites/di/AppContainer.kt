@@ -65,7 +65,10 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
     }
 
     override val evcsStationNameResolver: EvcsStationNameResolver by lazy {
-        EvcsStationNameResolver(apiClient = evcsApiClient)
+        EvcsStationNameResolver(
+            apiClient = evcsApiClient,
+            sessionManager = sessionManager
+        )
     }
 
     override val authService: AuthService by lazy {

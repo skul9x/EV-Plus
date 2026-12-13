@@ -1,87 +1,57 @@
 {
-  "updated_at": "2026-11-24T23:33:00+07:00",
+  "updated_at": "2026-12-13T11:54:00+07:00",
   "working_on": {
-    "feature": "EVCS Telemetry Protocol Migration & 24h Occupancy History Restoration",
-    "task": "Phase 03: Coordinator Pipeline, 24h Stats Calculation & End-to-End Regression Verification",
+    "feature": "Tier 1 Station Photos & Favorites Info Fix",
+    "task": "Phase 04: Favorites Sync UI Wiring, TTL Auto-Enrichment & Coil Photo UX Polish",
     "status": "completed",
     "files": [
-      "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
-      "app/src/test/java/com/evcs/favorites/ui/StationDetailTelemetryAnd24hHistoryIntegrationTest.kt",
-      "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/phase-03-coordinator-pipeline-24h-stats-and-regression-verification.md",
-      "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/plan.md",
-      "CHANGELOG.md"
+      "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
+      "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
+      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+      "app/src/main/java/com/evcs/favorites/ui/components/FavoritesProfileHeader.kt",
+      "app/src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt",
+      "app/src/main/java/com/evcs/favorites/ui/screens/landscape/FavoritesLandscapeScreen.kt",
+      "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
+      "app/src/main/java/com/evcs/favorites/ui/components/StationPhotoViewerModal.kt",
+      "app/src/test/java/com/evcs/favorites/ui/FavoritesUiSyncAndStationPhotoUxContractTest.kt",
+      "plans/261213-1124-tier1-station-photos-and-favorites-info-fix/phase-04-favorites-sync-ui-ttl-trigger-and-coil-photo-ux.md"
     ],
     "blockers": [],
-    "notes": "100% unit tests passing (8/8 in StationDetailTelemetryAnd24hHistoryIntegrationTest). Entire plan (Phases 01, 02, 03) completed successfully."
+    "notes": "FavoritesUiSyncAndStationPhotoUxContractTest passed 100% on JVM (BUILD SUCCESSFUL). All 4 phases of 261213-1124-tier1-station-photos-and-favorites-info-fix completed."
   },
   "pending_tasks": [],
   "recent_changes": [
     {
-      "timestamp": "2026-11-24T23:33:00+07:00",
+      "timestamp": "2026-12-13T11:54:00+07:00",
       "type": "feature",
-      "description": "Implemented Phase 03: Coordinator Pipeline, 24h Stats Calculation & End-to-End Regression Verification. Modernized StationDetailCoordinator to forward chargingKw and uToken to telemetryRepository.sendTelemetryUpdate, set statsTimeoutMs default to 3000ms with bounded withTimeoutOrNull execution, implemented graceful null degradation on network failure, timeout, or empty matrix, verified UI stats grid mapping, and authored comprehensive single integration test file StationDetailTelemetryAnd24hHistoryIntegrationTest covering all 8 regression scenarios.",
+      "description": "Completed Phase 04: Favorites Sync UI Wiring, TTL Auto-Enrichment & Coil Photo UX Polish. Exposed isSyncing StateFlow from EvcsRepository and FavoritesViewModel to MainActivity, FavoritesScreen, FavoritesLandscapeScreen, and FavoritesProfileHeader; added FavoritesScreenHelper and FavoritesProfileHeaderHelper for TTL-delegated tab enrichment in both Portrait and Landscape; decoupled StationPhotoPlaceholder visibility to uiState.isLoadingPhotos; upgraded StationPhotoCarousel and StationPhotoViewerModal to SubcomposeAsyncImage with deterministic shared memoryCacheKey/placeholderMemoryCacheKey via StationPhotoUxHelper, automotive 48dp Retry buttons using Coil 2.6.0 retry_attempt parameter, and verified with FavoritesUiSyncAndStationPhotoUxContractTest.",
       "files": [
-        "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
-        "app/src/test/java/com/evcs/favorites/ui/StationDetailTelemetryAnd24hHistoryIntegrationTest.kt",
-        "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/phase-03-coordinator-pipeline-24h-stats-and-regression-verification.md",
-        "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/plan.md",
-        "CHANGELOG.md"
-      ]
-    },
-    {
-      "timestamp": "2026-11-24T23:23:00+07:00",
-      "type": "feature",
-      "description": "Implemented Phase 02: Network Data Source & Repository Telemetry Protocol Migration. Configured Content-Type text/plain on POST /update with embedded t, a, b, p, u tokens, implemented sendBatchTelemetryUpdate, added NonCancellable sync protection, implemented REST GET /history 24h time-series point retrieval adhering to RFC 6265bis Host-only cookie isolation, and updated EvcsTelemetryRepository with backward-compatible overloads and snapshot uToken retention.",
-      "files": [
-        "app/src/main/java/com/evcs/favorites/data/telemetry/EvcsTelemetryDataSource.kt",
-        "app/src/main/java/com/evcs/favorites/data/repository/EvcsTelemetryRepository.kt",
-        "app/src/test/java/com/evcs/favorites/data/telemetry/EvcsTelemetryProtocolDataSourceAndRepositoryTest.kt",
-        "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/phase-02-network-data-source-and-repository-telemetry-protocol-migration.md",
-        "plans/261124-2135-evcs-telemetry-protocol-and-24h-history/plan.md",
-        "CHANGELOG.md"
+        "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
+        "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
+        "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+        "app/src/main/java/com/evcs/favorites/ui/components/FavoritesProfileHeader.kt",
+        "app/src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt",
+        "app/src/main/java/com/evcs/favorites/ui/screens/landscape/FavoritesLandscapeScreen.kt",
+        "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
+        "app/src/main/java/com/evcs/favorites/ui/components/StationPhotoViewerModal.kt",
+        "app/src/test/java/com/evcs/favorites/ui/FavoritesUiSyncAndStationPhotoUxContractTest.kt",
+        "plans/261213-1124-tier1-station-photos-and-favorites-info-fix/phase-04-favorites-sync-ui-ttl-trigger-and-coil-photo-ux.md"
       ]
     }
   ],
-  "errors_encountered": [
-    {
-      "error": "ComparisonFailure in JSON formatting due to joinToString default separator ', ' inserting space",
-      "solution": "Explicitly specify separator = ',' in joinToString to produce compact JSON matching browser curl capture",
-      "resolved": true
-    },
-    {
-      "error": "MockWebServer queue response ordering conflict between concurrent fire-and-forget ping and sequential 24h history fetch",
-      "solution": "Use path-based okhttp3.mockwebserver.Dispatcher rather than sequential enqueue to eliminate queue race conditions",
-      "resolved": true
-    }
-  ],
+  "errors_encountered": [],
   "decisions_made": [
     {
-      "decision": "Forward chargingKw and uToken from telemetry to telemetryRepository.sendTelemetryUpdate in StationDetailCoordinator",
-      "reason": "Ensures the backend receives active per-tier charging distribution and hardware station security token on each inspection"
+      "decision": "Use state-backed retry_attempt parameter in ImageRequest.Builder for Coil 2.6.0 SubcomposeAsyncImage retry",
+      "reason": "AsyncImagePainter.restart() does not exist in Coil 2.6.0 (introduced in 3.0); mutating a request parameter forces clean re-execution without upgrading Coil"
     },
     {
-      "decision": "Default statsTimeoutMs to 3000ms with bounded withTimeoutOrNull in StationDetailCoordinator",
-      "reason": "Prevents slow or stalling mobile networks from blocking background coroutines while guaranteeing instantaneous Stage 1 port display"
+      "decision": "Pair distinct carousel RGB_565 memoryCacheKey with lightbox ARGB_8888 placeholderMemoryCacheKey in StationPhotoUxHelper",
+      "reason": "Provides instantaneous RAM-backed transition from carousel thumbnail to lightbox while preserving full ARGB_8888 quality in zoomable viewer"
     },
     {
-      "decision": "Degrade to stats24h = null and isLoadingStats = false on timeout, 500 error, or empty points",
-      "reason": "Allows station detail UI to render fallback '-' placeholders gracefully without crashing or clearing Stage 1 port availability"
-    },
-    {
-      "decision": "Use Content-Type: text/plain for POST /update and embed apiToken 't', stationId 'a', totalBusy 'b', power breakdown 'p', and integrityToken 'u' in request body without x-t header",
-      "reason": "Aligns with EVCS backend real-world HTTP traffic capture and eliminates rejected requests"
-    },
-    {
-      "decision": "Wrap sendTelemetryUpdate and sendBatchTelemetryUpdate in withContext(ioDispatcher + NonCancellable)",
-      "reason": "Guarantees fire-and-forget telemetry synchronization completes reliably without socket abortion when user dismisses the station detail screen"
-    },
-    {
-      "decision": "Do not transmit __Host-tp cookie to www2.evcs.vn/history",
-      "reason": "Complies with RFC 6265bis Host-only cookie isolation for evcs.vn; www2 endpoints authenticate solely via URL query parameters ?sid=...&t=..."
-    },
-    {
-      "decision": "Retain 3-parameter overload sendTelemetryUpdate(stationId, apiToken, totalBusy) delegating to 5-parameter overload",
-      "reason": "Maintains 100% binary and source backward compatibility across existing test fakes (FakeEvcsTelemetryRepository) and legacy callers"
+      "decision": "Trigger onEnrichFavorites once per tab activation when stations.isNotEmpty() in both Portrait and Landscape",
+      "reason": "Avoids skipping cached favorites with stale hasLiveTelemetry == true while delegating 60s throttling to FavoritesViewModel"
     }
   ]
 }

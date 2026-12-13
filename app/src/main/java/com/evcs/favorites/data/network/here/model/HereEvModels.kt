@@ -378,12 +378,6 @@ object HereModelMapper {
         val totalAvailable = powerPorts.sumOf { it.availablePlugs }
         val totalPlugs = powerPorts.sumOf { it.totalPlugs }
 
-        val summary = if (totalPlugs > 0) {
-            "Trống $totalAvailable/$totalPlugs cổng sạc${if (dcOnly) " DC" else ""}"
-        } else {
-            "Không có súng sạc${if (dcOnly) " DC" else ""}"
-        }
-
         val connectorsString = powerPorts.joinToString(", ") { it.label }
         val depotStatus = if (totalPlugs > 0 && totalAvailable == 0) "Occupied" else "Normal"
 
@@ -427,7 +421,7 @@ object HereModelMapper {
             address = formattedAddress,
             latitude = hereStation.position?.latitude ?: 0.0,
             longitude = hereStation.position?.longitude ?: 0.0,
-            summary = summary,
+            summary = "24/7",
             connectors = connectorsString,
             depotStatus = depotStatus,
             powers = powerPorts,
@@ -435,7 +429,7 @@ object HereModelMapper {
             totalPlugs = totalPlugs,
             images = emptyList(),
             image = null,
-            addedAt = System.currentTimeMillis(),
+            addedAt = System.currentTimeMillis() / 1000L,
             isPublic = true,
             isFreeParking = true,
             workingTimeDescription = "24/7",

@@ -19,6 +19,7 @@ import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.data.network.here.HereEvApiClient
 import com.evcs.favorites.domain.filter.NearbyStationFilter
 import com.evcs.favorites.domain.location.LocationService
+import com.evcs.favorites.domain.photo.StationPhotoProvider
 import com.evcs.favorites.domain.model.CustomFilterConfig
 import com.evcs.favorites.domain.model.CustomFilterMode
 import com.evcs.favorites.domain.model.DcWattageTier
@@ -76,7 +77,8 @@ class NearbyViewModel(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = if (ioDispatcher === Dispatchers.IO) Dispatchers.Default else ioDispatcher,
-    private val routingDebounceMs: Long = 600L
+    private val routingDebounceMs: Long = 600L,
+    private val photoProvider: StationPhotoProvider? = null
 ) : ViewModel() {
 
     private val hereClient: HereEvApiClient = hereEvApiClient ?: HereEvApiClient(
@@ -92,8 +94,15 @@ class NearbyViewModel(
     val stationDetailCoordinator: StationDetailCoordinator = StationDetailCoordinator(
         coroutineScope = viewModelScope,
         telemetryRepository = telemetryRepo,
+        photoResolver = stationNameResolver,
         ioDispatcher = ioDispatcher,
-        mainDispatcher = dispatcher
+        mainDispatcher = dispatcher,
+        photoProvider = photoProvider,
+        onPhotosResolved = { station, images ->
+            viewModelScope.launch(ioDispatcher) {
+                repository.updateFavoriteStationPhotos(station.id, images)
+            }
+        }
     )
 
     val stationDetailState: StateFlow<StationDetailUiState> = stationDetailCoordinator.stationDetailState
@@ -1300,7 +1309,8 @@ class NearbyViewModel(
             dispatcher: CoroutineDispatcher = Dispatchers.Main,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = if (ioDispatcher === Dispatchers.IO) Dispatchers.Default else ioDispatcher,
-            routingDebounceMs: Long = 600L
+            routingDebounceMs: Long = 600L,
+            photoProvider: StationPhotoProvider? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1318,7 +1328,8 @@ class NearbyViewModel(
                     dispatcher = dispatcher,
                     ioDispatcher = ioDispatcher,
                     defaultDispatcher = defaultDispatcher,
-                    routingDebounceMs = routingDebounceMs
+                    routingDebounceMs = routingDebounceMs,
+                    photoProvider = photoProvider
                 ) as T
             }
         }
