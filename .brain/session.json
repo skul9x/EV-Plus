@@ -1,57 +1,47 @@
 {
-  "updated_at": "2026-12-13T11:54:00+07:00",
+  "updated_at": "2026-12-13T15:05:00+07:00",
   "working_on": {
-    "feature": "Tier 1 Station Photos & Favorites Info Fix",
-    "task": "Phase 04: Favorites Sync UI Wiring, TTL Auto-Enrichment & Coil Photo UX Polish",
+    "feature": "EVCS Latest Protocol Sync — Compact 24h History, Multi-CDN WebP & Enriched Telemetry",
+    "task": "Phase 04: Coordinator Integration, Search Schema Extension & Maintenance UI",
     "status": "completed",
     "files": [
+      "app/src/main/java/com/evcs/favorites/data/model/StationModels.kt",
       "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
-      "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
-      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
-      "app/src/main/java/com/evcs/favorites/ui/components/FavoritesProfileHeader.kt",
-      "app/src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt",
-      "app/src/main/java/com/evcs/favorites/ui/screens/landscape/FavoritesLandscapeScreen.kt",
+      "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
       "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
-      "app/src/main/java/com/evcs/favorites/ui/components/StationPhotoViewerModal.kt",
-      "app/src/test/java/com/evcs/favorites/ui/FavoritesUiSyncAndStationPhotoUxContractTest.kt",
-      "plans/261213-1124-tier1-station-photos-and-favorites-info-fix/phase-04-favorites-sync-ui-ttl-trigger-and-coil-photo-ux.md"
+      "app/src/test/java/com/evcs/favorites/ui/EvcsLatestProtocolEndToEndIntegrationTest.kt",
+      "plans/261213-1433-evcs-latest-protocol-sync/phase-04-coordinator-integration-search-schema-and-maintenance-ui.md",
+      "plans/261213-1433-evcs-latest-protocol-sync/plan.md"
     ],
     "blockers": [],
-    "notes": "FavoritesUiSyncAndStationPhotoUxContractTest passed 100% on JVM (BUILD SUCCESSFUL). All 4 phases of 261213-1124-tier1-station-photos-and-favorites-info-fix completed."
+    "notes": "EvcsLatestProtocolEndToEndIntegrationTest passed 5/5 tests on JVM (BUILD SUCCESSFUL). All 4 phases of EVCS Latest Protocol Sync are completed."
   },
   "pending_tasks": [],
   "recent_changes": [
     {
-      "timestamp": "2026-12-13T11:54:00+07:00",
+      "timestamp": "2026-12-13T15:05:00+07:00",
       "type": "feature",
-      "description": "Completed Phase 04: Favorites Sync UI Wiring, TTL Auto-Enrichment & Coil Photo UX Polish. Exposed isSyncing StateFlow from EvcsRepository and FavoritesViewModel to MainActivity, FavoritesScreen, FavoritesLandscapeScreen, and FavoritesProfileHeader; added FavoritesScreenHelper and FavoritesProfileHeaderHelper for TTL-delegated tab enrichment in both Portrait and Landscape; decoupled StationPhotoPlaceholder visibility to uiState.isLoadingPhotos; upgraded StationPhotoCarousel and StationPhotoViewerModal to SubcomposeAsyncImage with deterministic shared memoryCacheKey/placeholderMemoryCacheKey via StationPhotoUxHelper, automotive 48dp Retry buttons using Coil 2.6.0 retry_attempt parameter, and verified with FavoritesUiSyncAndStationPhotoUxContractTest.",
+      "description": "Completed Phase 04: Coordinator Integration, Search Schema Extension & Maintenance UI. Extended SearchStationRaw with u/serviceInfo/order and Station with serviceInfo + dcTotalPlugsOrFallback(); normalized and preserved serviceInfo in EvcsRepository; wired fetch24hHistoryData, DC-accurate effectiveTotalPorts, telemetry.charging totalBusy, and parsePortsHtml fallback into StationDetailCoordinator; added NativeStationDetailSheetHelper maintenance & 10-code amenity helpers and wired maintenance badge + effectiveDepotStatus into NativeStationDetailSheet; verified all 5 tests in EvcsLatestProtocolEndToEndIntegrationTest.",
       "files": [
+        "app/src/main/java/com/evcs/favorites/data/model/StationModels.kt",
         "app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt",
-        "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
-        "app/src/main/java/com/evcs/favorites/MainActivity.kt",
-        "app/src/main/java/com/evcs/favorites/ui/components/FavoritesProfileHeader.kt",
-        "app/src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt",
-        "app/src/main/java/com/evcs/favorites/ui/screens/landscape/FavoritesLandscapeScreen.kt",
+        "app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt",
         "app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt",
-        "app/src/main/java/com/evcs/favorites/ui/components/StationPhotoViewerModal.kt",
-        "app/src/test/java/com/evcs/favorites/ui/FavoritesUiSyncAndStationPhotoUxContractTest.kt",
-        "plans/261213-1124-tier1-station-photos-and-favorites-info-fix/phase-04-favorites-sync-ui-ttl-trigger-and-coil-photo-ux.md"
+        "app/src/test/java/com/evcs/favorites/ui/EvcsLatestProtocolEndToEndIntegrationTest.kt",
+        "plans/261213-1433-evcs-latest-protocol-sync/phase-04-coordinator-integration-search-schema-and-maintenance-ui.md",
+        "plans/261213-1433-evcs-latest-protocol-sync/plan.md"
       ]
     }
   ],
   "errors_encountered": [],
   "decisions_made": [
     {
-      "decision": "Use state-backed retry_attempt parameter in ImageRequest.Builder for Coil 2.6.0 SubcomposeAsyncImage retry",
-      "reason": "AsyncImagePainter.restart() does not exist in Coil 2.6.0 (introduced in 3.0); mutating a request parameter forces clean re-execution without upgrading Coil"
+      "decision": "Guard hasNoDc in StationDetailCoordinator.isNonVinFastOrAc with (station.powers.isNotEmpty() || station.connectors.isNotBlank())",
+      "reason": "Allows VinFast stations with empty powers and blank connectors to proceed to /charging so parsePortsHtml fallback can populate portStatuses"
     },
     {
-      "decision": "Pair distinct carousel RGB_565 memoryCacheKey with lightbox ARGB_8888 placeholderMemoryCacheKey in StationPhotoUxHelper",
-      "reason": "Provides instantaneous RAM-backed transition from carousel thumbnail to lightbox while preserving full ARGB_8888 quality in zoomable viewer"
-    },
-    {
-      "decision": "Trigger onEnrichFavorites once per tab activation when stations.isNotEmpty() in both Portrait and Landscape",
-      "reason": "Avoids skipping cached favorites with stale hasLiveTelemetry == true while delegating 60s throttling to FavoritesViewModel"
+      "decision": "Extract EvcsRepository.normalizeServiceInfo helper",
+      "reason": "Centralizes trim/lowercase/non-blank/distinct normalization across toDomainStation, mergeToDomainStation, and mergeSearchIntoStation without duplication"
     }
   ]
 }

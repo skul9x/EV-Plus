@@ -1,20 +1,25 @@
 package com.evcs.favorites.util
 
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 /**
- * High-performance multi-pass Base64 decoder for extracting direct VinFast CloudFront S3 CDN URLs
- * (`https://cpo-prod-s3.vinfastauto.com/...`) from EVCS media tokens.
+ * High-performance multi-pass Base64 decoder for extracting direct CDN URLs
+ * (`https://cpo-prod-s3.vinfastauto.com/...` and `https://media.evcs.vn/...`)
+ * from EVCS media tokens.
  *
- * Implemented using standard [java.util.Base64] and pure regex query parsing to run seamlessly
- * across both Android (minSdk 26+) and local JVM JUnit environments without unmocked framework dependencies.
+ * Implemented using standard [java.util.Base64], [java.net.URI], and pure regex query parsing
+ * to run seamlessly across both Android (minSdk 26+) and local JVM JUnit environments without
+ * unmocked framework dependencies.
  */
 object VinFastCdnUrlDecoder {
 
     private val FILE_PARAM_REGEX = Regex("""[?&]file=([^&#]+)""")
     private const val VINFAST_CDN_HOST = "cpo-prod-s3.vinfastauto.com"
+    private const val EVCS_MEDIA_CDN_HOST = "media.evcs.vn"
+    private val DIRECT_CDN_HOSTS = setOf(VINFAST_CDN_HOST, EVCS_MEDIA_CDN_HOST)
     const val MAX_CACHE_CAPACITY = 500
 
     private val cacheLock = Any()
@@ -55,21 +60,15 @@ object VinFastCdnUrlDecoder {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trim()
 
-        // 1. Return immediately if already a direct CDN URL
-        if (trimmed.contains(VINFAST_CDN_HOST, ignoreCase = true) &&
-            (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true))
-        ) {
+        // 1. Return immediately if already an allowlisted direct CDN URL
+        if (isAllowedDirectCdnUrl(trimmed)) {
             return trimmed
         }
 
         // 2. Extract token from URL query or use input directly
         val token = extractToken(trimmed)
         if (token.isBlank()) {
-            return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-                trimmed
-            } else {
-                null
-            }
+            return null
         }
 
         // 3. Check cache before performing Base64 decoding
@@ -192,7 +191,31 @@ object VinFastCdnUrlDecoder {
         }
     }
 
+    internal fun isAllowedDirectCdnUrl(url: String): Boolean {
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return false
+        }
+        return runCatching {
+            val uri = URI(url)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase()
+            (scheme == "http" || scheme == "https") &&
+                uri.userInfo == null &&
+                host != null &&
+                host in DIRECT_CDN_HOSTS
+        }.getOrDefault(false)
+    }
+
     private fun isValidHttpUrl(url: String): Boolean {
-        return url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return false
+        }
+        return runCatching {
+            val uri = URI(url)
+            val scheme = uri.scheme?.lowercase()
+            (scheme == "http" || scheme == "https") &&
+                !uri.host.isNullOrBlank() &&
+                uri.userInfo == null
+        }.getOrDefault(false)
     }
 }

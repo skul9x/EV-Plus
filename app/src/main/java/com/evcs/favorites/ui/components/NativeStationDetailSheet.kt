@@ -104,6 +104,7 @@ import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.domain.Station24hStats
 import com.evcs.favorites.domain.StationPortStatus
 import com.evcs.favorites.domain.StationRating
+import com.evcs.favorites.domain.StationTelemetry
 import com.evcs.favorites.domain.filter.hasDcPorts
 import com.evcs.favorites.domain.model.isDc
 import com.evcs.favorites.navigation.MapIntentSpec
@@ -303,6 +304,45 @@ object NativeStationDetailSheetHelper {
     const val MARQUEE_VELOCITY_DP: Float = 35f
     val MARQUEE_VELOCITY: Dp = 35.dp
     const val MARQUEE_SPACING_FRACTION: Float = 0.25f
+
+    private val AMENITY_LABELS: Map<String, String> = mapOf(
+        "wc" to "WC",
+        "wifi" to "Wi-Fi",
+        "food" to "Ăn uống",
+        "coffee" to "Cà phê",
+        "parking" to "Đỗ xe",
+        "mart" to "Cửa hàng",
+        "rest" to "Nghỉ ngơi",
+        "motel" to "Lưu trú",
+        "car_wash" to "Rửa xe",
+        "waiting_room" to "Phòng chờ"
+    )
+
+    /**
+     * Maps an EVCS `serviceInfo` amenity code to a concise Vietnamese UI label,
+     * or null when the code is blank or unrecognized.
+     */
+    fun formatServiceAmenityLabel(code: String): String? {
+        return AMENITY_LABELS[code.trim().lowercase()]
+    }
+
+    /**
+     * Resolves the effective depot status, overriding to `"Maintaining"` when live telemetry
+     * reports `depotMaint == true`.
+     */
+    fun resolveEffectiveDepotStatus(stationDepotStatus: String, telemetry: StationTelemetry?): String {
+        return if (telemetry?.depotMaint == true) "Maintaining" else stationDepotStatus
+    }
+
+    /**
+     * Builds a localized maintenance notice from live telemetry, or null when healthy.
+     */
+    fun buildMaintenanceNotice(telemetry: StationTelemetry?): String? {
+        if (telemetry == null) return null
+        if (telemetry.depotMaint) return "Trạm đang bảo trì"
+        if (telemetry.maintPorts > 0) return "Có ${telemetry.maintPorts} cổng đang bảo trì"
+        return null
+    }
 
     /**
      * Determines whether a station has at least one DC charging port capable of fast charging.
@@ -1154,12 +1194,34 @@ fun NativeStationDetailContent(
         // ---------------------------------------------------------------------
         // 3. Charging Ports Section (Hero)
         // ---------------------------------------------------------------------
+        val effectiveDepotStatus = remember(station.depotStatus, uiState.telemetry) {
+            NativeStationDetailSheetHelper.resolveEffectiveDepotStatus(station.depotStatus, uiState.telemetry)
+        }
+        val maintenanceNotice = remember(uiState.telemetry) {
+            NativeStationDetailSheetHelper.buildMaintenanceNotice(uiState.telemetry)
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (maintenanceNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = StatusMaintainingContainer
+                ) {
+                    Text(
+                        text = maintenanceNotice,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = StatusMaintaining,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
             if (uiState.portStatuses.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier
@@ -1171,7 +1233,7 @@ fun NativeStationDetailContent(
                     uiState.portStatuses.forEach { portStatus ->
                         PortStatusPill(
                             portStatus = portStatus,
-                            depotStatus = station.depotStatus
+                            depotStatus = effectiveDepotStatus
                         )
                     }
                 }

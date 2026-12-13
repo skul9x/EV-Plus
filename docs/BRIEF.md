@@ -1,163 +1,171 @@
-# 💡 BRIEF: Phục Hồi Ảnh Trạm Sạc (Tier 1) & Sửa Toàn Diện Lỗi Info Tab Yêu Thích
+# 💡 BRIEF: Đồng Bộ Toàn Diện Giao Thức EVCS Mới Nhất (`Lastest-EVCS`) — Compact 24h History, Multi-CDN WebP & Telemetry Đầy Đủ
 
 **Ngày tạo:** 2026-12-13  
 **Brainstorm cùng:** skul9x  
-**Trạng thái:** ✅ Đã chốt kiến trúc & phạm vi (Sẵn sàng sang `/plan`)
-
-**Quyết định đã chốt:**
-1. **Kiến trúc xác thực:** Giữ vững **Zero-Login / Local-First** — không bắt buộc đăng nhập ở bất kỳ bước nào trong quá trình sử dụng thông thường; Google Sign-In là tùy chọn (chỉ dùng để đồng bộ Cloud Firestore đa thiết bị); tuyệt đối không dùng tài khoản VinFast.
-2. **Phạm vi MVP (Phương án B):** Tập trung 100% vào **Tier 1 Station Photo Pipeline** + **sửa triệt để toàn bộ 7 lỗi Info tab Yêu thích** + định nghĩa sẵn interface mở rộng `StationPhotoProvider`. Đẩy **Google Places Photos (BYOK)** và **Ảnh cộng đồng (Firebase Storage)** sang **Phase 2**.
+**Phạm vi lựa chọn:** 🌟 **Fix All (Toàn diện — 4 Modules MVP + Test Suite)**  
+**Nguồn phân tích:** `Lastest-EVCS/` (26 request/response captures ngày 2026-12-13) & Research Best Practices Kotlin/Android (2025–2026)
 
 ---
 
 ## 1. VẤN ĐỀ CẦN GIẢI QUYẾT
 
-### 1.1. Kết quả phân tích `VinFast_src` (Sự thật kỹ thuật)
-- App VinFast lấy danh sách ảnh (`RemoteChargingStationsStatus.images: List<ImageInfo(url, thumbnail)>`) trực tiếp từ 2 API nội bộ trên `https://mobile.connected-car.vinfast.vn/` trong `ChargingApiClient.java`:
-  - `POST /ccarcharging/api/v1/stations/search`
-  - `POST /ccarcharging/api/v1/stations/location-info`
-- Không có bất kỳ URL template S3/CDN cố định nào theo `stationId` (không có `cpo-prod-s3` trong APK). URL ảnh được backend trả về động nên Glide tải ảnh trực tiếp không cần `Authorization` header (`LoadingImageToken(url, accessToken = null)` trong `ChargingStationImagesView.java`).
-- HERE SDK (`AsSearchChargingStationManager.java`, `MapLocation.java`) **không** dùng để lấy ảnh trạm sạc, chỉ dùng lấy tọa độ, địa chỉ và `SupplierReference("vinfast")`.
-- **Kết luận khả thi:** Không thể gọi trực tiếp 2 API ảnh của VinFast từ EV-Plus vì bị khóa 2 lớp:
-  1. `TokenInterceptor`: OAuth JWT tài khoản VinFast (Auth0 → trao đổi sang CCP Bearer token).
-  2. `ExchangeTokenInterceptor`: Chữ ký mật mã `X-HASH` (`SHA256withRSA` từ khóa RSA trong AndroidKeyStore gắn thiết bị khi trao đổi token).
+Đối chiếu toàn bộ 26 HTTP captures trong [Lastest-EVCS/_session_info.txt](file:///home/skul9x/Desktop/Code/EV-Plus-main/Lastest-EVCS/_session_info.txt) với codebase EV-Plus hiện tại cho thấy có **2 lỗi nghiêm trọng (breaking / bỏ sót dữ liệu)** và **2 điểm thiếu sót cần chuẩn hóa**:
 
-### 1.2. 4 lỗi gốc rễ làm mất / không hiện ảnh ở EV-Plus
-1. **Lỗi DI bị bỏ sót (`photoResolver = null`):** Cả [FavoritesViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt#L68-L73) và [NearbyViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/NearbyViewModel.kt#L92-L97) khởi tạo `StationDetailCoordinator` mà không truyền `photoResolver`. [StationDetailCoordinator.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt#L33-L41) tự tạo `EvcsStationNameResolver()` rỗng (`apiClient = null`), không dùng chung singleton từ [AppContainer.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/di/AppContainer.kt#L67-L69), khiến cache ảnh từ search và bước gọi search API luôn bị bỏ qua.
-2. **HTML fallback thiếu slug chuẩn & cookie phiên:** `extractPhotosFromHtml()` trong [EvcsStationNameResolver.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/focus/EvcsStationNameResolver.kt#L572-L610) dựng cứng URL `/tram-sac-vinfast-{id}.html` thay vì dùng `StationUrlBuilder.buildStationDetailUrl(station)` và chưa đính kèm cookie phiên (`SessionManager`). Khi fallback sang HERE ([HereEvModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/network/here/model/HereEvModels.kt#L436-L437)), `HereModelMapper` luôn trả `images = emptyList(), image = null`.
-3. **Mất ảnh do ghi đè state:** [StationDetailCoordinator.updateStation](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt#L148-L164) thay thế nguyên `station = updatedStation`. Nếu `photoJob` đã resolve xong ảnh trước khi routing/telemetry sync gọi `updateStation()` với object chưa có ảnh, danh sách `images` bị xóa sạch.
-4. **Thiếu trạng thái loading & error/retry riêng cho ảnh:** [NativeStationDetailSheet.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt#L1408-L1413) gắn `StationPhotoPlaceholder` vào `uiState.isLoadingTelemetry || uiState.isRefreshing` khiến placeholder biến mất sớm ở trạm AC/HERE (`isNonVinFastOrAc == true`), đồng thời `StationPhotoCarousel` chưa có `error`/`fallback`/nút Retry cho Coil.
+### 1.1. Vấn đề #1 (Critical / Breaking) — API `GET /history` chuyển sang định dạng Compact Bucketed JSON (`?f=c`)
+- **Thực tế từ capture** ([20261213_141324_GET_history.txt](file:///home/skul9x/Desktop/Code/EV-Plus-main/Lastest-EVCS/20261213_141324_GET_history.txt)):
+  - Endpoint được gọi với tham số `f=c`:
+    `GET https://www2.evcs.vn/history?f=c&sid=C.BNI13294&t={apiToken}`
+  - Payload trả về là **JSON Object** chứa 25 bucket theo giờ (rolling 24h + giờ hiện tại), thay cho mảng 2D `[[timestamp, count], ...]` trước đây:
+    ```json
+    {
+      "z": 1797146003909,
+      "h": 499183,
+      "b": [
+        [504, 94, 7, 29],
+        [1252, 185, 8, 59],
+        ...
+      ]
+    }
+    ```
+    - `z`: Server timestamp hiện tại (epoch milliseconds).
+    - `h`: UTC epoch hour của bucket đầu tiên `b[0]` (bucket thứ `i` tương ứng `(h + i) * 3_600_000L` ms).
+    - `b[i]`: Mảng số nguyên `[sum, cnt, max, activeOrPeakMeta]` trong khung giờ đó (tổng lượt xe qua các mẫu, số mẫu đo `cnt`, đỉnh xe đồng thời `max`, và chỉ số phụ).
+- **Code hiện tại:**
+  - [EvcsTelemetryDataSource.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/telemetry/EvcsTelemetryDataSource.kt#L206-L232) đang gọi `/history?sid=$stationId&t=$apiToken` (thiếu `f=c`).
+  - [StationTelemetryParser.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryParser.kt#L148-L158) (`parse24hHistory`) chỉ decode `List<List<Long>>`. Khi server trả JSON Object `{z, h, b}`, parser ném `SerializationException`, dẫn đến 4 thẻ thống kê 24h (`peakUsage`, `avgUsage`, `peakHour`, `fillRate`) trong [NativeStationDetailSheet.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt#L603-L630) luôn hiển thị `-`.
 
-### 1.3. 7 lỗi gốc rễ Info trong Tab "Yêu thích" (`Favorites`)
-1. **Bug #1 — Stale-Snapshot Race Condition giữa Routing & Telemetry ([FavoritesViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt#L498-L529)):** `executeRoutingPipeline()` map trên tham số `stations` cũ (trước khi `enrichFavoritesWithTelemetry()` xong) rồi ghi đè `_uiState`, xóa sạch toàn bộ dữ liệu cổng trống live vừa cập nhật.
-2. **Bug #2 — Thiếu HERE EV API Fallback cho Favorites ([EvcsRepository.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt#L440-L450), [FavoritesViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt#L797)):** `enrichFavoritesFromClusterSearch()` gọi thẳng `apiClient.searchStations()` không qua Circuit Breaker / HERE fallback như `searchNearbyVinFast()`. `enrichFavoritesWithTelemetry()` cũng chỉ gọi `evcs.vn` và im lặng thất bại khi gặp WAF 403, trạm HERE (`here_...`), hoặc trạm AC.
-3. **Bug #3 — Sai lệch số tổng vs chip công suất & `depotStatus` cũ ([FavoritesViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt#L827-L866)):** `updateStationWithTelemetry()` bỏ rơi các mức công suất kW mới phát sinh trong `portStatuses` nếu `station.powers` cũ chưa có mức đó, trong khi `totalAvailablePlugs`/`totalPlugs` lại cộng toàn bộ `portStatuses` → badge tổng lệch với chip công suất. Đồng thời không cập nhật lại `depotStatus` (`Normal` / `Occupied`).
-4. **Bug #4 — Ghi đè mất info & bỏ rơi sự kiện trong collector `repository.favoritesState` ([FavoritesViewModel.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt#L174-L250)):** Thoát sớm khi `_uiState` còn `Loading`, chỉ giữ `drivingMetrics`/`distanceKm` nên ghi đè mất dữ liệu đã enrich (`powers`, `totalAvailablePlugs`, `images`), và quên gọi `enrichFavoritesWithTelemetry()` khi có `hasNewStations`.
-5. **Bug #5 — Mất dữ liệu Firestore & lệch đơn vị thời gian ([FirestoreFavoritesDataSource.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/FirestoreFavoritesDataSource.kt#L214-L339), [FirestoreFavoritesRepository.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/FirestoreFavoritesRepository.kt#L211), [HereEvModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/network/here/model/HereEvModels.kt#L438)):** `toFirestoreMap()` thiếu `is_public`; `syncOnLogin()` merge all-or-nothing (`l` hoặc `c`) thay vì field-level merge; `HereModelMapper` gán `addedAt = System.currentTimeMillis()` (ms) lệch 1000x với giây (`/ 1000L`) của Firestore và ghi `summary = "Trống x/y cổng..."` (tĩnh) thay vì `"24/7"`; `needsEnrichment` trong `EvcsRepository.getFavorites()` thiếu kiểm tra `name == id`, `address.isBlank()`, `depotStatus == "Unknown"`, `images.isEmpty()`, và TTL.
-6. **Bug #6 — Thiếu trigger làm mới ở Portrait & check stale sai ở Landscape ([FavoritesScreen.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/screens/FavoritesScreen.kt#L110), [FavoritesLandscapeScreen.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/screens/landscape/FavoritesLandscapeScreen.kt#L100-L104)):** Portrait không hề gọi `onEnrichFavorites`; Landscape chỉ check `!hasLiveTelemetry` (`totalPlugs <= 0`) nên trạm lưu từ hôm qua không bao giờ tự làm mới số cổng trống.
-7. **Bug #7 — Thiếu truyền `isSyncing` & Pull-to-Refresh kết thúc sớm ([MainActivity.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/MainActivity.kt#L343-L379), [EvcsRepository.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt#L343-L361)):** `MainActivity` không truyền `isSyncing` từ `firestoreFavoritesRepository.isSyncing` xuống `FavoritesScreen`; `refreshFavorites()` trả cache ngay và bắn background enrichment không chờ, làm spinner tắt ngay với info cũ.
+### 1.2. Vấn đề #2 (Critical) — Host CDN ảnh mới `https://media.evcs.vn/*.webp` bị bỏ sót ở HTML fallback
+- **Thực tế từ capture** ([20261213_141305_POST_search.txt](file:///home/skul9x/Desktop/Code/EV-Plus-main/Lastest-EVCS/20261213_141305_POST_search.txt#L66-L73)):
+  - Trong 20 trạm mẫu, có 10/27 ảnh trả về URL trực tiếp dạng `https://media.evcs.vn/{locationId}/{timestamp}-{idx}.webp` (bên cạnh 17/27 ảnh dạng `media?file=...` trỏ về VinFast S3 `cpo-prod-s3.vinfastauto.com`).
+- **Code hiện tại:**
+  - [EvcsStationNameResolver.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/focus/EvcsStationNameResolver.kt#L155-L158) có `HTML_MEDIA_URL_REGEX` chỉ khớp `media?file=...` và `https://cpo-prod-s3.vinfastauto.com/...`, **hoàn toàn bỏ sót** các URL `https://media.evcs.vn/...` khi fallback trích xuất ảnh từ HTML chi tiết trạm.
+  - [VinFastCdnUrlDecoder.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/util/VinFastCdnUrlDecoder.kt#L58-L73) mới có fast-path nhận diện tường minh cho `cpo-prod-s3.vinfastauto.com` (các URL `media.evcs.vn` mới chỉ lọt qua nhánh fallback `startsWith("https://")` khi không có query `?file=`).
+
+### 1.3. Vấn đề #3 (Medium) — `POST /charging` trả về dữ liệu live phong phú đang bị bỏ qua + lệch `fillRate` & `Referer`
+- **Thực tế từ capture** ([20261213_141323_POST_charging.txt](file:///home/skul9x/Desktop/Code/EV-Plus-main/Lastest-EVCS/20261213_141323_POST_charging.txt#L62-L76)):
+  - Server trả về đầy đủ các trường:
+    - `totalPorts` (10 — chỉ tính cổng DC), `charging` (7), `free` (3)
+    - `depotMaint` (false), `maintPorts` (0)
+    - `ports` (HTML pills từng mức công suất, bao gồm cả trụ AC 7kW)
+    - `chargingKw` (`{"60": 3, "120": 4}`), `u`, `notify`, `ticker`
+- **Code hiện tại:**
+  - `ChargingResponseRaw` trong [StationTelemetryParser.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryParser.kt#L80-L90) đã khai báo `totalPorts`, `charging`, `free` nhưng **không truyền** sang domain model `StationTelemetry`, đồng thời chưa khai báo `depotMaint`, `maintPorts`, `ports`.
+  - [StationDetailCoordinator.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt#L342) đang truyền `station.totalPlugs` (thường gồm cả cổng AC 7kW — ví dụ 14 thay vì 10 cổng DC — hoặc bằng `0` nếu là cache cũ) vào `calculate24hStats()`, làm sai lệch `fillRate %`.
+  - [EvcsTelemetryDataSource.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/telemetry/EvcsTelemetryDataSource.kt#L97) gửi `Referer: https://evcs.vn/` khi gọi `POST /charging`, trong khi web chuẩn gửi URL trang chi tiết trạm (`https://evcs.vn/{slug}.html`).
+
+### 1.4. Vấn đề #4 (Enhancement) — Schema mới trong `POST /search` (`u`, `serviceInfo`, `order`)
+- **Thực tế từ capture** ([20261213_141305_POST_search.txt](file:///home/skul9x/Desktop/Code/EV-Plus-main/Lastest-EVCS/20261213_141305_POST_search.txt#L103-L118)):
+  - Mỗi object trạm trong `POST /search` bổ sung:
+    - `u`: Integrity token từng trạm phục vụ batch `/update`.
+    - `serviceInfo`: Danh sách tiện ích (`["wc", "wifi", "food", "coffee", "parking", "mart", "rest", "motel", "car_wash", "waiting_room"]`).
+    - `order`: Trọng số sắp xếp từ server.
+- **Code hiện tại:** `SearchStationRaw` trong [StationModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/model/StationModels.kt#L104-L122) chưa khai báo các trường này (chưa crash nhờ `ignoreUnknownKeys = true`, nhưng cần khai báo để sẵn sàng hiển thị tiện ích trạm và hỗ trợ batch telemetry).
+
+### 1.5. Các thành phần giữ nguyên (đã khớp hoặc thuộc ngữ cảnh Web)
+- `POST /{slug}.html` (`X-Partial: user`) và `POST https://www2.evcs.vn/update` (`Content-Type: text/plain`, single & batch payload `{"t","a","b","p","u"}`) **đã khớp 100%** với capture.
+- Luồng PC Web `POST /search?t=wue1rqqzvbjt103x` (`x-t` + `cf_clearance`) và các request `cdn-cgi/challenge-platform`: **giữ nguyên** kiến trúc Mobile HMAC (`EvcsHmacSigner`) + Circuit Breaker (`evcsWafBlockedUntil`) + HERE EV API fallback; tuyệt đối không can thiệp hay bypass Cloudflare challenge.
 
 ---
 
-## 2. LUỒNG HOẠT ĐỘNG ĐÃ CHỐT (ZERO-LOGIN / LOCAL-FIRST FLOW)
+## 2. KẾT QUẢ RESEARCH ONLINE & BEST PRACTICES KỸ THUẬT (2025–2026)
+
+### 2.1. Dual-Format Polymorphic JSON Deserialization với `kotlinx.serialization`
+- **Không dùng Exception-Driven Control Flow:** Tránh bắt `SerializationException` rồi thử decode định dạng thứ 2 vì vừa tốn chi phí khởi tạo stacktrace vừa che giấu lỗi schema thực sự.
+- **Sealed Interface + Inspect `JsonElement`:** Dùng `Json.parseToJsonElement(jsonString)` (hoặc `JsonContentPolymorphicSerializer`) để kiểm tra cấu trúc gốc:
+  - Nếu là `JsonObject` (chứa khóa `"b"`, `"h"`, `"z"`) → decode sang `Station24hHistoryData.CompactBuckets`.
+  - Nếu là `JsonArray` → decode sang `Station24hHistoryData.RawPoints` (giữ tương thích ngược với dữ liệu/mock legacy `[[ts, count], ...]`).
+- Mô hình `sealed interface Station24hHistoryData` buộc mọi nhánh `when` phải xử lý đầy đủ (exhaustive), đảm bảo type-safety ở compile-time.
+
+### 2.2. Weighted Bucket Aggregation cho Time-Series Statistics (Chống Simpson's Paradox)
+- Với dữ liệu đã gom bucket `[sum, cnt, max, ...]`:
+  - **Trung bình toàn kỳ 24h (`rawAvg`):** Phải tính **sample-weighted average**:
+    $$\text{rawAvg} = \frac{\sum_{i} \text{sum}_i}{\sum_{i} \text{cnt}_i}$$
+    Tuyệt đối không lấy trung bình cộng của các giá trị trung bình từng giờ (`sum_i / cnt_i`), vì các giờ đêm có ít mẫu (`cnt = 8`) sẽ kéo lệch giá trị của các giờ cao điểm (`cnt = 185`).
+  - **Xử lý Rolling 25 Buckets theo múi giờ Việt Nam (UTC+7):** Vì `b` gồm 25 giờ (`h` đến `h + 24`), `b[0]` và `b[24]` rơi vào cùng khung giờ địa phương của hôm qua và hôm nay. Thuật toán phải cộng dồn `sum += b.sum`, `cnt += b.cnt`, `max = maxOf(max, b.max)` theo từng giờ `0..23` (`(((epochHour + 7) % 24) + 24) % 24`), sau đó chọn giờ có `max` lớn nhất (hòa thì chọn `sum / cnt` cao nhất).
+
+### 2.3. Host-Scoped CDN URL Validation & Coil WebP Pipeline
+- **Allowlist Host tường minh:** Khai báo tường minh cả `cpo-prod-s3.vinfastauto.com` và `media.evcs.vn` trong `VinFastCdnUrlDecoder` và `EvcsStationNameResolver.HTML_MEDIA_URL_REGEX`, chỉ chấp nhận `https://` / `http://`.
+- **Singleton `ImageLoader` & Scoped Header Interceptor:** Android API 26+ (minSdk của app) hỗ trợ giải mã WebP gốc qua Coil 2.6.0 mà không cần thêm dependency ngoài. Tại [EvPlusApplication.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/EvPlusApplication.kt#L51-L56), nếu CDN `media.evcs.vn` yêu cầu `Referer`, chỉ inject header `Referer: https://evcs.vn/` thông qua OkHttp `Interceptor` có điều kiện kiểm tra `url.host.equals("media.evcs.vn", ignoreCase = true)` — tránh rò rỉ header sang domain bên thứ 3 (chống SSRF / header leak).
+
+### 2.4. Backward-Compatible API Evolution trong Kotlin
+- Mọi field mới thêm vào `@Serializable data class` (`StationTelemetry`, `SearchStationRaw`, `Station`) đều đặt ở cuối constructor với giá trị mặc định.
+- Mọi tham số mới trên `open suspend fun` ở `EvcsTelemetryDataSource` và `EvcsTelemetryRepository` (ví dụ `refererUrl: String? = null`, `fetch24hHistoryData(...)`) đều giữ nguyên overload cũ hoặc cung cấp default delegation để không làm vỡ bất kỳ test fake/subclass nào hiện có.
+
+---
+
+## 3. KIẾN TRÚC LUỒNG XỬ LÝ SAU KHI SỬA
 
 ```mermaid
 flowchart TD
-    A["Mở app EV-Plus (0ms, Zero-Login)"] --> B["Lấy GPS (Multi-tier fallback)"]
-    B --> C["Tab Quanh đây (Nearby)"]
-    B --> F["Tab Yêu thích (Favorites)"]
+    A["Mở Chi Tiết Trạm (StationDetailCoordinator)"] --> B["Stage 1a: POST /{slug}.html (X-Partial: user) -> apiToken, chargeToken, rating"]
+    A --> C["Photo Pipeline (EvcsStationNameResolver)"]
 
-    C --> C1["Tìm trạm: EVCS API ──(403/429/5xx)──▶ HERE EV API"]
-    C1 --> C2["Lọc DC/AC + Tính ETA (Google BYOK / OSRM / Haversine)"]
-    C2 --> D["Mở Chi tiết trạm (Sheet / Landscape Right Pane)"]
+    C -->|"1. RAM / Search"| C1["Nhận media?file=... & https://media.evcs.vn/*.webp"]
+    C -->|"2. HTML Fallback"| C2["HTML_MEDIA_URL_REGEX (S3 + media.evcs.vn + media?file=)"]
+    C1 --> D["VinFastCdnUrlDecoder (Allowlist S3 & media.evcs.vn) -> Coil ImageLoader (WebP + Scoped Referer)"]
+    C2 --> D
 
-    D --> D1["Hiện khung info 0ms (tên, địa chỉ, cổng tĩnh)"]
-    D --> D2["Telemetry nền: EVCS ──(403/AC/HERE)──▶ HERE EV API"]
-    D --> D3["Ảnh nền Tier 1 (cờ isLoadingPhotos riêng):<br/>Cache → EVCS Search / HTML CDN (canonical URL + cookie)"]
-    D2 --> D4["Merge atomic vào state (luôn bảo toàn images)"]
-    D3 --> D4
+    B --> E["Stage 1b: POST /charging (Header x-t + Referer: canonical station URL)"]
+    E --> F["StationTelemetryParser: busyByKw, uToken, totalPorts, charging, free, maintPorts, depotMaint, portsHtml"]
 
-    D4 --> E["Bấm Yêu thích ❤️"]
-    E --> E1["Lưu ngay vào Local Storage (0ms) đủ info & ảnh"]
-    E1 -->|"Nếu đã Google Sign-In (tùy chọn)"| E2["Sync ngầm lên Cloud Firestore (field-level merge)"]
+    F --> G["Stage 3: POST www2.evcs.vn/update (text/plain, b = charging ?: livePorts.sum)"]
+    F --> H["Stage 2: GET www2.evcs.vn/history?f=c&sid=...&t=..."]
 
-    F --> F1["Hiện ngay danh sách từ Local Cache (0ms)"]
-    F1 -->|"Nếu đã Google Sign-In"| F2["Sync Cloud ↔ Local (hiển thị isSyncing thật)"]
-    F1 --> F3["Tự động enrich khi mở tab theo TTL (60–90s)<br/>hoặc Pull-to-Refresh (chờ enrich hoàn tất)"]
-    F3 --> F4["Cluster search & Telemetry: EVCS ──(403/HERE/AC)──▶ HERE EV API"]
-    F4 --> F5["Merge atomic theo stationId:<br/>Routing ETA + Cổng trống đủ kW + depotStatus + Ảnh"]
+    H --> I{"parse24hHistoryData (JsonElement)"}
+    I -->|"JsonObject {z,h,b}"| J["CompactBuckets (25 buckets)"]
+    I -->|"JsonArray [[ts,cnt]]"| K["RawPoints (Legacy fallback)"]
+    J --> L["Station24hStatsCalculator (Weighted Avg + UTC+7 Merge + totalPorts DC)"]
+    K --> L
+    L --> M["Cập nhật StationDetailUiState (stats24h, depotMaint, maintPorts) -> UI Sheet"]
 ```
 
 ---
 
-## 3. KẾT QUẢ RESEARCH ONLINE & BEST PRACTICES KỸ THUẬT (2025–2026)
+## 4. PHẠM VI TRIỂN KHAI (FIX ALL — MVP & BACKLOG)
 
-### 3.1. Kotlin Coroutines & `StateFlow` Concurrency (Chống Stale-Snapshot Race Condition)
-1. **Atomic CAS Updates với `MutableStateFlow.update { current -> ... }`:**
-   - Tuyệt đối tránh `_state.value = _state.value.copy(...)` khi nhiều coroutine cùng làm giàu dữ liệu (Routing, Telemetry, Photo). Dùng `.update { current -> ... }` để đọc và commit trên `current` mới nhất qua Compare-And-Swap, merge theo từng `stationId` trực tiếp vào `current.stations` thay vì ghi đè bằng bản chụp danh sách cũ.
-2. **Giữ lambda `.update { }` thuần khiết:**
-   - Do CAS có thể chạy lại lambda nếu có tranh chấp giữa các thread, bên trong `.update { }` chỉ thực hiện biến đổi dữ liệu thuần túy, không gọi I/O, logging nặng, hay side-effects.
-3. **Structured Concurrency & `Mutex` cho giao dịch nhiều bước:**
-   - Dùng `supervisorScope` + `withTimeout` cho pipeline đa tầng để 1 nhánh lỗi không làm sập nhánh khác; dùng coroutine `Mutex` cho critical section nhiều bước như đồng bộ Local ↔ Firestore.
+### 🚀 MVP (Triển khai trong `/plan` tiếp theo):
 
-### 3.2. Multi-Tier API Fallback & Adaptive Circuit Breaker
-1. **Phân tầng ưu tiên thống nhất:**
-   - Áp dụng đồng nhất thứ tự: **RAM Cache → Local Persistence → Primary API (EVCS với timeout chặt) → Secondary Fallback (HERE EV API) → Stale Cache**.
-2. **Circuit Breaker (`CLOSED` / `OPEN` / `HALF_OPEN`) dùng chung:**
-   - Cả Nearby và Favorites chia sẻ trạng thái Circuit Breaker trên `EvcsRepository` để không lặp lại request thừa vào `evcs.vn` khi Cloudflare WAF 403/429 đang mở cooldown.
+- [ ] **Module 1 — Dual-Format 24h History Parser, Sealed Domain Model & Weighted Stats Calculator:**
+  - [StationTelemetryModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryModels.kt): Thêm `HourlyHistoryBucket(sum, count, max, activeMeta)` và `sealed interface Station24hHistoryData` (`CompactBuckets`, `RawPoints`).
+  - [StationTelemetryParser.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryParser.kt): Thêm `parse24hHistoryData(jsonString: String): Result<Station24hHistoryData>` hỗ trợ cả `{z, h, b}` và `[[ts, count]]`; giữ nguyên `parse24hHistory(jsonString)` cho tương thích ngược.
+  - [Station24hStatsCalculator.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/Station24hStatsCalculator.kt): Thêm `calculate(history: Station24hHistoryData, totalPorts: Int): Station24hStats` tính weighted average (`totalSum / totalCount`) và gộp bucket theo giờ UTC+7 (xử lý chuẩn 25 buckets).
+  - [EvcsTelemetryDataSource.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/telemetry/EvcsTelemetryDataSource.kt) & [EvcsTelemetryRepository.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/EvcsTelemetryRepository.kt): Đổi URL sang `/history?f=c&sid=$stationId&t=$apiToken`, thêm `fetch24hHistoryData(stationId, apiToken)` với fallback qua `fetch24hHistory` để tương thích các test fake cũ.
 
-### 3.3. Firestore Offline-First Field-Level Merge & Lazy Schema Migration
-1. **Field-Level Reconciliation + `SetOptions.merge()`:**
-   - Tránh ghi đè toàn bộ object một phía (destructive overwrite); hợp nhất từng trường (`name`, `address`, `latitude`/`longitude`, `powers`, `images`, `isPublic`, `workingTimeDescription`, `depotStatus`) để bảo toàn dữ liệu giàu nhất từ cả Local và Cloud.
-2. **Lazy Client-Side Schema Migration:**
-   - Chuẩn hóa dữ liệu cũ ngay lúc đọc (ví dụ nếu `added_at > 10_000_000_000L` do lưu bằng milliseconds từ HERE mapper cũ → tự chia `1000L` về Unix seconds; tự phục hồi `is_public` mặc định `true`; bỏ qua `summary` tĩnh lỗi thời dạng `"Trống x/y cổng"`), sau đó ghi ngược bất đồng bộ một cách an toàn.
+- [ ] **Module 2 — Multi-CDN Photo Support (`media.evcs.vn` WebP + VinFast S3):**
+  - [EvcsStationNameResolver.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/focus/EvcsStationNameResolver.kt): Mở rộng `HTML_MEDIA_URL_REGEX` khớp thêm `https://media\.evcs\.vn/[^\s"'<>]+`.
+  - [VinFastCdnUrlDecoder.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/util/VinFastCdnUrlDecoder.kt): Thêm fast-path tường minh cho `EVCS_MEDIA_CDN_HOST = "media.evcs.vn"` kèm kiểm tra scheme `http/https`.
+  - [EvPlusApplication.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/EvPlusApplication.kt): Bổ sung OkHttp `Interceptor` cho Coil `ImageLoader` để gắn `Referer: https://evcs.vn/` riêng cho host `media.evcs.vn` (không ảnh hưởng các host khác).
 
-### 3.4. Coil Image Loading trong Jetpack Compose
-1. **Single App-Wide `ImageLoader`:**
-   - Giữ 1 `ImageLoaderFactory` duy nhất tại [EvPlusApplication.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/EvPlusApplication.kt), chia sẻ OkHttp connection pool với `.cache(null)` trên OkHttp builder để Coil quản lý disk cache (50MB) độc lập, không double-caching.
-2. **Đủ 3 trạng thái `placeholder` / `error` / `fallback` + Retry:**
-   - Dùng `SubcomposeAsyncImage` (hoặc `AsyncImage` + state handling) để hiển thị khung chờ khi `Loading`, fallback gọn khi URL rỗng, và nút **Thử lại** (`painter.restart()`) khi tải ảnh lỗi (rất cần thiết trên mạng 4G xe hơi).
-3. **Cache Key đồng nhất & Tối ưu RAM:**
-   - Gán `memoryCacheKey` (`"station_${station.id}_$index"`) và `placeholderMemoryCacheKey` đồng nhất giữa `StationPhotoCarousel` và `StationPhotoViewerModal` để chuyển cảnh phóng to mượt 0ms từ RAM; giữ `allowRgb565(true)` cho thumbnail carousel và tách riêng `isLoadingPhotos` khỏi `isLoadingTelemetry`.
+- [ ] **Module 3 — Full `/charging` Telemetry Mapping, Canonical `Referer`, & Accurate `fillRate` / Maintenance Metadata:**
+  - [StationTelemetryModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryModels.kt) & [StationTelemetryParser.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/domain/StationTelemetryParser.kt): Mở rộng `ChargingResponseRaw` và `StationTelemetry` với `totalPorts: Int = 0`, `charging: Int = 0`, `free: Int = 0`, `maintPorts: Int = 0`, `depotMaint: Boolean = false`, `portsHtml: String? = null`; bổ sung `parsePortsHtml(portsHtml)` làm fallback khi thiếu `station.powers`.
+  - [EvcsTelemetryDataSource.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/telemetry/EvcsTelemetryDataSource.kt): Hỗ trợ `refererUrl: String? = null` trong `fetchLiveCharging` để gửi canonical station URL.
+  - [StationDetailCoordinator.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/viewmodel/StationDetailCoordinator.kt) & [NativeStationDetailSheet.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/ui/components/NativeStationDetailSheet.kt):
+    - Truyền canonical `StationUrlBuilder.buildStationDetailUrl(station)` vào `refererUrl` khi gọi `fetchLiveCharging`.
+    - Gọi `fetch24hHistoryData()` và dùng `effectiveTotalPorts = if (telemetry.totalPorts > 0) telemetry.totalPorts else station.totalPlugs` khi tính `fillRate`.
+    - Đồng bộ `depotMaint` / `maintPorts` lên UI state (hiển thị badge cảnh báo bảo trì khi có cổng/trạm bảo trì).
 
----
+- [ ] **Module 4 — Mở rộng Schema `SearchStationRaw` & `Station` (`u`, `serviceInfo`, `order`):**
+  - [StationModels.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/model/StationModels.kt) & [EvcsRepository.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/main/java/com/evcs/favorites/data/repository/EvcsRepository.kt): Khai báo `u: String? = null`, `serviceInfo: List<String>? = null`, `order: Double? = null` trong `SearchStationRaw`; thêm `serviceInfo: List<String> = emptyList()` vào `Station` và map trong `toDomainStation()`.
 
-## 4. PHẠM VI TRIỂN KHAI ĐÃ CHỐT (PHƯƠNG ÁN B)
+- [ ] **Module 5 — Kiểm thử hồi quy & Unit Tests:**
+  - [StationTelemetryParserAndCookieSessionTest.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/test/java/com/evcs/favorites/domain/StationTelemetryParserAndCookieSessionTest.kt): Test `parse24hHistoryData` (compact `{z, h, b}`, 25-bucket rollover, legacy `[[ts, count]]`, malformed JSON), `/charging` full fields & `parsePortsHtml`.
+  - [EvcsTelemetryRepositoryAndStatsEngineTest.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/test/java/com/evcs/favorites/data/repository/EvcsTelemetryRepositoryAndStatsEngineTest.kt): Test `Station24hStatsCalculator` với `CompactBuckets` (weighted average vs unweighted, cộng dồn 25 buckets cùng giờ UTC+7, `fillRate` dùng `totalPorts` DC).
+  - [EvcsTelemetryProtocolDataSourceAndRepositoryTest.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/test/java/com/evcs/favorites/data/telemetry/EvcsTelemetryProtocolDataSourceAndRepositoryTest.kt): MockWebServer verify URL `?f=c&sid=...&t=...` và canonical `Referer` trên `POST /charging`.
+  - [Tier1StationPhotoPipelineAndCoordinatorTest.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/test/java/com/evcs/favorites/focus/Tier1StationPhotoPipelineAndCoordinatorTest.kt) & [StationPhotoGalleryAndDecoderTest.kt](file:///home/skul9x/Desktop/Code/EV-Plus-main/app/src/test/java/com/evcs/favorites/ui/components/StationPhotoGalleryAndDecoderTest.kt): Test HTML extraction & decoding cho `https://media.evcs.vn/*.webp` và bảo toàn tương thích `StationDetailCoordinator`.
+  - Chạy toàn bộ `./gradlew testDebugUnitTest` đảm bảo 100% PASS.
 
-### 🚀 MVP (Triển khai ngay trong `/plan` tiếp theo):
-- [ ] **Module A — Data & Firestore Reconciliation:**
-  - Chuẩn hóa `HereModelMapper` (`addedAt` Unix seconds, `summary = "24/7"`).
-  - Bổ sung `is_public` vào `toFirestoreMap()` & `parseFirestoreFavoritesDocument()`, kèm lazy migration timestamp cũ (`ms → s`).
-  - Nâng cấp `FirestoreFavoritesRepository.syncOnLogin()` sang field-level merge.
-- [ ] **Module B — Repository Resilience & HERE Fallback:**
-  - Tích hợp Circuit Breaker + HERE EV API fallback vào `EvcsRepository.enrichFavoritesFromClusterSearch()`.
-  - Mở rộng `needsEnrichment` và hỗ trợ `awaitEnrichment` để pull-to-refresh chờ dữ liệu thật.
-- [ ] **Module C — ViewModel Concurrency & Live Telemetry Sync:**
-  - Chuyển `FavoritesViewModel.executeRoutingPipeline()` sang atomic patch merge trực tiếp trên `currentState.stations`.
-  - Sửa `updateStationWithTelemetry()` gộp đủ mọi mức công suất kW mới từ `portStatuses` và cập nhật lại `depotStatus`.
-  - Thêm fallback HERE `fetchStationById()` + TTL freshness (60–90s) trong `enrichFavoritesWithTelemetry()`.
-  - Sửa collector `repository.favoritesState` (không drop update khi đang `Loading`, bảo toàn info đã enrich, kích hoạt enrich cho trạm mới).
-- [ ] **Module D — Tier 1 Photo Pipeline & Extensible Contract:**
-  - Inject singleton `appContainer.evcsStationNameResolver` vào `FavoritesViewModel` & `NearbyViewModel` → `StationDetailCoordinator`.
-  - Định nghĩa interface `StationPhotoProvider` (Tier 1 triển khai qua EVCS Search/HTML CDN, sẵn sàng cắm Tier 2 ở Phase 2).
-  - Nâng cấp `EvcsStationNameResolver.extractPhotosFromHtml()` dùng `StationUrlBuilder.buildStationDetailUrl(station)` + cookie phiên; bảo vệ `images` trong `StationDetailCoordinator.updateStation()`.
-  - Sync ngược ảnh đã resolve vào local cache / Firestore khi trạm nằm trong Favorites.
-- [ ] **Module E — UI & UX Polish (Portrait & Landscape):**
-  - Thêm `isLoadingPhotos: Boolean` vào `StationDetailUiState`, cập nhật logic hiển thị `StationPhotoPlaceholder`.
-  - Nâng cấp `StationPhotoCarousel` & `StationPhotoViewerModal` (`SubcomposeAsyncImage`, placeholder/error/retry, `memoryCacheKey`).
-  - Truyền `isSyncing` từ `MainActivity` xuống `FavoritesScreen` / `FavoritesLandscapeScreen`.
-  - Kích hoạt TTL auto-enrich nhất quán khi mở tab Yêu thích ở cả Portrait và Landscape.
-- [ ] **Module F — Automated Regression Tests:**
-  - Unit & integration tests cho: Routing vs Telemetry race condition, HERE fallback trong Favorites, Firestore field-level merge + lazy migration, `StationDetailCoordinator` photo preservation + `isLoadingPhotos` + Tier 1 HTML slug/cookie resolution.
-
-### 🎁 Phase 2 (Làm sau — đã chốt tách khỏi MVP):
-- [ ] **Tier 2A — Google Places Photos API (New):** Dùng BYOK Google API Key sẵn có làm nguồn ảnh fallback khi EVCS không có ảnh / bị 403, kèm cache URL lâu dài.
-- [ ] **Tier 2B — Ảnh cộng đồng EV-Plus (Firebase Storage + Firestore):** Xem ảnh công khai không cần login; chỉ yêu cầu Google Sign-In khi upload ảnh mới để chống spam.
-- [ ] Hiển thị thêm `workingTimeDescription`, `isFreeParking`, và `StationRating` ngay trên `NativeStationDetailContent`.
-
-### 💭 Backlog (Cân nhắc):
-- [ ] Tích hợp OpenChargeMap / Wikimedia Commons làm nguồn ảnh công khai bổ trợ.
-- [ ] Nâng cấp Coil 2.x lên Coil 3.x khi nâng Kotlin/Compose BOM toàn dự án.
+### 🎁 Phase 2 / Backlog (Không thuộc đợt fix này):
+- [ ] Tích hợp `GET https://www1.evcs.vn/l.json` (tìm/lọc trạm theo tỉnh/huyện).
+- [ ] Tích hợp `POST https://evcs.vn/location/cafe` (gợi ý quán cafe gần trạm sạc).
+- [ ] Tận dụng trường `u` từ `POST /search` để đẩy batch telemetry sync (`sendBatchTelemetryUpdate`) ngay sau khi search.
 
 ---
 
-## 5. ĐÁNH GIÁ ĐỘ PHỨC TẠP, RỦI RO & TIÊU CHÍ NGHIỆM THU
+## 5. ĐÁNH GIÁ KỸ THUẬT, RỦI RO & BƯỚC TIẾP THEO
 
-| Hạng mục | Độ phức tạp | Ghi chú |
-|---|---|---|
-| Module A + B (Data, Firestore merge, HERE fallback) | 🟡 Trung bình | Cần giữ tương thích ngược với dữ liệu JSON/Firestore cũ đang có trên máy user. |
-| Module C (ViewModel Atomic Merge & Telemetry Sync) | 🟡 Trung bình | Trọng tâm diệt tận gốc race condition và đồng nhất TTL giữa Portrait/Landscape. |
-| Module D + E (Tier 1 Photo + `StationPhotoProvider` + Coil UI) | 🟢 Dễ | Tái sử dụng trực tiếp `VinFastCdnUrlDecoder`, `StationPhotoCarousel`, `Lightbox`. |
-
-### Tiêu chí nghiệm thu (Acceptance Criteria cho MVP):
-1. **Zero-Login:** Mở app lần đầu chưa đăng nhập vẫn sử dụng đầy đủ Nearby, Chi tiết trạm, Ảnh Tier 1, và lưu/xem/cập nhật info Yêu thích cục bộ 0ms.
-2. **Không mất info Yêu thích:** Chạy song song Routing và Telemetry enrichment không làm mất số cổng trống; tổng cổng khớp 100% với tổng các chip công suất; `depotStatus` phản ánh đúng trạng thái thực tế.
-3. **Chống chịu Cloudflare 403:** Khi `evcs.vn` trả 403 hoặc trạm là `here_`/AC, tab Yêu thích tự fallback sang HERE EV API để lấy cổng trống & thông tin mới.
-4. **Ảnh Tier 1 ổn định:** Ảnh trạm sạc tải được từ cache search hoặc canonical HTML URL + cookie; không bị xóa mất khi `updateStation()` chạy; có placeholder đúng lúc và nút Retry khi lỗi mạng.
-5. **Kiểm thử:** Toàn bộ unit & integration tests mới và cũ chạy pass 100% trên JVM.
-
----
-
-## 6. BƯỚC TIẾP THEO
-
-→ Chạy `/plan` để lập kế hoạch triển khai chi tiết từng Phase kỹ thuật dựa trên `docs/BRIEF.md`.
+- **Độ phức tạp:** Trung bình-thấp. Kiến trúc pipeline telemetry, photo provider và stats calculator đã tách lớp rõ ràng; các thay đổi mang tính nâng cấp schema & thuật toán cục bộ.
+- **Rủi ro chính & Cách giảm thiểu:**
+  - *Rủi ro gãy test fake hiện có:* Các test như `StationDetailTelemetryAnd24hHistoryIntegrationTest` hoặc `Tier1StationPhotoPipelineAndCoordinatorTest` có subclass/fake override `fetch24hHistory` hoặc khởi tạo `StationTelemetry(...)` bằng positional args. **Biện pháp:** Đặt mọi field mới ở cuối data class với giá trị mặc định, và giữ overload/delegation ở `EvcsTelemetryRepository`.
+  - *Rủi ro trường `ports` HTML thay đổi:* Chỉ dùng `parsePortsHtml` làm fallback khi `station.powers` trống, ưu tiên dữ liệu có cấu trúc (`chargingKw` + `evsePowers`).
+- **Bước tiếp theo:**
+  → Chạy `/plan` để lập kế hoạch triển khai chi tiết theo từng Phase kỹ thuật và viết code + unit tests.

@@ -4,7 +4,11 @@ import com.evcs.favorites.data.model.PowerPort
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Parser and normalizer for EVCS live station telemetry, authentication tokens, and port status.
@@ -15,6 +19,7 @@ object StationTelemetryParser {
         ignoreUnknownKeys = true
         isLenient = true
         encodeDefaults = true
+        coerceInputValues = true
     }
 
     private const val PROMOTIONAL_UPSELL_TEXT = "Xem dự báo cổng sạc trống của trạm"
@@ -24,6 +29,7 @@ object StationTelemetryParser {
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val TICKER_DIV_REGEX = Regex("""<div[^>]*class=["']([^"']+)["'][^>]*>""")
+    private val PORTS_PILL_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW[^<]*?(\d+)\s*/\s*(\d+)""", RegexOption.IGNORE_CASE)
 
     val KW_REGEX = Regex("""(\d+(?:\.\d+)?)\s*kW""", RegexOption.IGNORE_CASE)
     val MULTIPLIER_BEFORE_REGEX = Regex("""(\d+)\s*(?:x|\*)\s*(\d+(?:\.\d+)?)\s*kW""", RegexOption.IGNORE_CASE)
@@ -86,7 +92,10 @@ object StationTelemetryParser {
         val u: String? = null,
         val totalPorts: Int = 0,
         val charging: Int = 0,
-        val free: Int = 0
+        val free: Int = 0,
+        val maintPorts: Int = 0,
+        val depotMaint: Boolean = false,
+        val ports: String? = null
     )
 
     /**
@@ -136,8 +145,41 @@ object StationTelemetryParser {
             rawTicker = raw.ticker,
             cleanForecast = cleanForecast,
             isLocked = locked,
-            uToken = raw.u
+            uToken = raw.u,
+            totalPorts = maxOf(0, raw.totalPorts),
+            charging = maxOf(0, raw.charging),
+            free = maxOf(0, raw.free),
+            maintPorts = maxOf(0, raw.maintPorts),
+            depotMaint = raw.depotMaint,
+            portsHtml = raw.ports?.takeIf { it.isNotBlank() }
         )
+    }
+
+    /**
+     * Parses HTML port pills returned by `POST /charging` (`ports` field) into per-kW [StationPortStatus]
+     * rows sorted descending by kW. Returns `emptyList()` for null/blank or unparseable HTML.
+     */
+    fun parsePortsHtml(portsHtml: String?): List<StationPortStatus> {
+        if (portsHtml.isNullOrBlank()) return emptyList()
+
+        val byKw = LinkedHashMap<Int, StationPortStatus>()
+        for (match in PORTS_PILL_REGEX.findAll(portsHtml)) {
+            val kw = match.groups[1]?.value?.toDoubleOrNull()?.toInt() ?: continue
+            val rawAvail = match.groups[2]?.value?.toIntOrNull() ?: continue
+            val total = match.groups[3]?.value?.toIntOrNull() ?: continue
+            if (kw <= 0 || total <= 0) continue
+
+            if (!byKw.containsKey(kw)) {
+                val available = rawAvail.coerceIn(0, total)
+                byKw[kw] = StationPortStatus(
+                    kw = kw,
+                    availablePorts = available,
+                    totalPorts = total,
+                    busyCount = total - available
+                )
+            }
+        }
+        return byKw.values.sortedByDescending { it.kw }
     }
 
     /**
@@ -154,6 +196,82 @@ object StationTelemetryParser {
             } else {
                 null
             }
+        }
+    }
+
+    /**
+     * Parses either the compact hourly-bucketed 24h history object (`{"z": ..., "h": ..., "b": [...]}`)
+     * or the legacy 2D time-series array (`[[timestamp, count], ...]`) using structural [JsonElement]
+     * inspection without exception-driven control flow.
+     */
+    fun parse24hHistoryData(jsonString: String): Result<Station24hHistoryData> = runCatching {
+        if (jsonString.isBlank()) {
+            return@runCatching Station24hHistoryData.RawPoints(emptyList())
+        }
+
+        when (val root = json.parseToJsonElement(jsonString)) {
+            is JsonObject -> {
+                val startHour = (root["h"] as? JsonPrimitive)?.longOrNull
+                    ?: throw IllegalArgumentException("Missing start epoch hour 'h'")
+                val serverTs = (root["z"] as? JsonPrimitive)?.longOrNull ?: 0L
+                val bucketsArray = root["b"] as? JsonArray
+                    ?: throw IllegalArgumentException("Missing bucket array 'b'")
+
+                val buckets = bucketsArray.mapIndexed { index, element ->
+                    val row = element as? JsonArray
+                        ?: throw IllegalArgumentException("Bucket entry at index $index must be a JSON array")
+                    if (row.size < 3) {
+                        throw IllegalArgumentException("Bucket entry at index $index must have at least 3 elements")
+                    }
+
+                    val sum = maxOf(
+                        0L,
+                        (row[0] as? JsonPrimitive)?.longOrNull
+                            ?: throw IllegalArgumentException("Invalid bucket sum at index $index")
+                    )
+                    val count = maxOf(
+                        0,
+                        (row[1] as? JsonPrimitive)?.longOrNull?.toInt()
+                            ?: throw IllegalArgumentException("Invalid bucket count at index $index")
+                    )
+                    val max = maxOf(
+                        0,
+                        (row[2] as? JsonPrimitive)?.longOrNull?.toInt()
+                            ?: throw IllegalArgumentException("Invalid bucket max at index $index")
+                    )
+                    val activeMeta = maxOf(
+                        0,
+                        (row.getOrNull(3) as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
+                    )
+
+                    HourlyHistoryBucket(
+                        epochHour = startHour + index.toLong(),
+                        sum = sum,
+                        count = count,
+                        max = max,
+                        activeMeta = activeMeta
+                    )
+                }
+
+                Station24hHistoryData.CompactBuckets(
+                    serverTimestampMs = serverTs,
+                    startEpochHour = startHour,
+                    buckets = buckets
+                )
+            }
+
+            is JsonArray -> {
+                val points = root.mapNotNull { element ->
+                    val row = element as? JsonArray ?: return@mapNotNull null
+                    if (row.size < 2) return@mapNotNull null
+                    val ts = (row[0] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+                    val count = (row[1] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+                    Pair(ts, maxOf(0, count.toInt()))
+                }
+                Station24hHistoryData.RawPoints(points)
+            }
+
+            else -> throw IllegalArgumentException("Unsupported 24h history JSON format")
         }
     }
 

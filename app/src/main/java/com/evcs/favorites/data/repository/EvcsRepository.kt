@@ -760,7 +760,8 @@ open class EvcsRepository(
                 isPublic = search.isPublic ?: true,
                 isFreeParking = search.isFreeParking ?: true,
                 workingTimeDescription = search.workingTimeDescription ?: "24/7",
-                evse = search.evse ?: "VinFast"
+                evse = search.evse ?: "VinFast",
+                serviceInfo = normalizeServiceInfo(search.serviceInfo)
             )
         } else {
             // Station outside search radius or search failed - graceful fallback
@@ -841,7 +842,8 @@ open class EvcsRepository(
                 isPublic = search.isPublic ?: existing.isPublic,
                 isFreeParking = search.isFreeParking ?: existing.isFreeParking,
                 workingTimeDescription = search.workingTimeDescription ?: existing.workingTimeDescription,
-                evse = search.evse ?: existing.evse
+                evse = search.evse ?: existing.evse,
+                serviceInfo = normalizeServiceInfo(search.serviceInfo).ifEmpty { existing.serviceInfo }
             )
         } else {
             val fallbackPowers = if (existing.powers.isEmpty() && existing.connectors.isNotBlank()) {
@@ -1340,8 +1342,16 @@ fun SearchStationRaw.toDomainStation(
         isFreeParking = isFreeParking ?: true,
         workingTimeDescription = workingTimeDescription ?: "24/7",
         distanceKm = dist,
-        evse = evse ?: "VinFast"
+        evse = evse ?: "VinFast",
+        serviceInfo = normalizeServiceInfo(serviceInfo)
     )
+}
+
+internal fun normalizeServiceInfo(raw: List<String>?): List<String> {
+    return raw.orEmpty()
+        .map { it.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
 }
 
 /**

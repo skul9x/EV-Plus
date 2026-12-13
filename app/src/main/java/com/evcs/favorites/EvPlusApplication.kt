@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.evcs.favorites.data.network.AppOkHttpClientProvider
+import com.evcs.favorites.data.network.EvcsMediaRefererInterceptor
 import com.evcs.favorites.di.AppContainer
 import com.evcs.favorites.di.DefaultAppContainer
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,7 @@ class EvPlusApplication : Application(), ImageLoaderFactory {
                 AppOkHttpClientProvider.getSharedClient()
                     .newBuilder()
                     .cache(null)
+                    .addInterceptor(EvcsMediaRefererInterceptor())
                     .build()
             }
             .respectCacheHeaders(false) // Cache images regardless of missing/short CDN cache headers

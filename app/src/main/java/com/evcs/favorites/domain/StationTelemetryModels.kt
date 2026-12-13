@@ -40,7 +40,13 @@ data class StationTelemetry(
     val rawTicker: String? = null,
     val cleanForecast: String? = null,
     val isLocked: Boolean = false,
-    val uToken: String? = null
+    val uToken: String? = null,
+    val totalPorts: Int = 0,
+    val charging: Int = 0,
+    val free: Int = 0,
+    val maintPorts: Int = 0,
+    val depotMaint: Boolean = false,
+    val portsHtml: String? = null
 )
 
 /**
@@ -66,3 +72,45 @@ data class Station24hStats(
     val peakHour: String,
     val fillRate: Int
 )
+
+/**
+ * Single hourly aggregated telemetry bucket from EVCS compact history (`?f=c`).
+ */
+@Immutable
+@Serializable
+data class HourlyHistoryBucket(
+    val epochHour: Long,
+    val sum: Long,
+    val count: Int,
+    val max: Int,
+    val activeMeta: Int = 0
+)
+
+/**
+ * Unified dual-format representation for EVCS 24-hour station occupancy history.
+ */
+@Immutable
+@Serializable
+sealed interface Station24hHistoryData {
+    val isEmpty: Boolean
+
+    @Immutable
+    @Serializable
+    data class CompactBuckets(
+        val serverTimestampMs: Long,
+        val startEpochHour: Long,
+        val buckets: List<HourlyHistoryBucket>
+    ) : Station24hHistoryData {
+        override val isEmpty: Boolean
+            get() = buckets.none { it.count > 0 }
+    }
+
+    @Immutable
+    @Serializable
+    data class RawPoints(
+        val points: List<Pair<Long, Int>>
+    ) : Station24hHistoryData {
+        override val isEmpty: Boolean
+            get() = points.isEmpty()
+    }
+}

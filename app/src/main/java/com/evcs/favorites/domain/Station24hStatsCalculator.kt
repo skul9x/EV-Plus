@@ -11,6 +11,35 @@ object Station24hStatsCalculator {
     private const val HOUR_MS = 3_600_000L
     private const val DAY_MS = 86_400_000L
 
+    private const val VIETNAM_OFFSET_HOURS = 7L
+
+    private class HourAccumulator {
+        var sum: Long = 0L
+        var cnt: Int = 0
+        var max: Int = 0
+        var hasData: Boolean = false
+
+        fun add(sumDelta: Long, countDelta: Int, maxValue: Int) {
+            hasData = true
+            sum += sumDelta
+            cnt += countDelta
+            if (maxValue > max) max = maxValue
+        }
+
+        val avg: Double
+            get() = if (cnt > 0) sum.toDouble() / cnt else 0.0
+    }
+
+    /**
+     * Calculates 24h usage statistics from either compact hourly buckets or legacy raw points.
+     */
+    fun calculate(history: Station24hHistoryData, totalPorts: Int): Station24hStats {
+        return when (history) {
+            is Station24hHistoryData.RawPoints -> calculate(history.points, totalPorts)
+            is Station24hHistoryData.CompactBuckets -> calculateFromBuckets(history.buckets, totalPorts)
+        }
+    }
+
     /**
      * Calculates 24h usage statistics (Peak, Average, Peak Rush Hour, Fill Rate) from time-series points.
      *
@@ -20,15 +49,42 @@ object Station24hStatsCalculator {
     fun calculate(points: List<Pair<Long, Int>>, totalPorts: Int): Station24hStats {
         val peakUsage = points.maxOfOrNull { it.second } ?: 0
         val rawAvg = if (points.isNotEmpty()) points.map { it.second }.average() else 0.0
-        val avgUsage = if (rawAvg > 0.0 && rawAvg < 1.0) 1 else rawAvg.roundToInt()
+        val peakHour = calculatePeakHour(points)
+        return buildStats(peakUsage, rawAvg, peakHour, totalPorts)
+    }
 
+    private fun calculateFromBuckets(buckets: List<HourlyHistoryBucket>, totalPorts: Int): Station24hStats {
+        val activeBuckets = buckets.filter { it.count > 0 }
+        if (activeBuckets.isEmpty()) {
+            return Station24hStats(peakUsage = 0, avgUsage = 0, peakHour = "-", fillRate = 0)
+        }
+
+        val peakUsage = activeBuckets.maxOf { it.max }
+        val totalSum = activeBuckets.sumOf { it.sum }
+        val totalCount = activeBuckets.sumOf { it.count.toLong() }
+        val rawAvg = totalSum.toDouble() / totalCount.toDouble()
+
+        val acc = Array(24) { HourAccumulator() }
+        for (bucket in activeBuckets) {
+            val h = (((bucket.epochHour + VIETNAM_OFFSET_HOURS) % 24L + 24L) % 24L).toInt()
+            acc[h].add(bucket.sum, bucket.count, bucket.max)
+        }
+
+        return buildStats(peakUsage, rawAvg, selectPeakHour(acc), totalPorts)
+    }
+
+    private fun buildStats(
+        peakUsage: Int,
+        rawAvg: Double,
+        peakHour: String,
+        totalPorts: Int
+    ): Station24hStats {
+        val avgUsage = if (rawAvg > 0.0 && rawAvg < 1.0) 1 else rawAvg.roundToInt()
         val fillRate = if (totalPorts > 0) {
-            minOf(100, maxOf(0, (rawAvg / totalPorts.toDouble() * 100.0).roundToInt()))
+            ((rawAvg / totalPorts.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
         } else {
             0
         }
-
-        val peakHour = calculatePeakHour(points)
 
         return Station24hStats(
             peakUsage = peakUsage,
@@ -67,29 +123,16 @@ object Station24hStatsCalculator {
             b.max = maxOf(b.max, count)
         }
 
-        class HourAccumulator {
-            var sum: Long = 0L
-            var cnt: Int = 0
-            var max: Int = 0
-            var hasData: Boolean = false
-
-            fun add(bucket: Bucket) {
-                hasData = true
-                sum += bucket.sum
-                cnt += bucket.cnt
-                if (bucket.max > max) max = bucket.max
-            }
-
-            val avg: Double
-                get() = if (cnt > 0) sum.toDouble() / cnt else 0.0
-        }
-
         val acc = Array(24) { HourAccumulator() }
         for ((key, bucket) in buckets) {
             val h = (((key % 24L) + 24L) % 24L).toInt()
-            acc[h].add(bucket)
+            acc[h].add(bucket.sum, bucket.cnt, bucket.max)
         }
 
+        return selectPeakHour(acc)
+    }
+
+    private fun selectPeakHour(acc: Array<HourAccumulator>): String {
         var bestHour = -1
         var bestMax = -1
         var bestAvg = -1.0

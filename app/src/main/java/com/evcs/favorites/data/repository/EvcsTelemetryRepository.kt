@@ -3,6 +3,7 @@ package com.evcs.favorites.data.repository
 import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.data.telemetry.EvcsTelemetryDataSource
 import com.evcs.favorites.data.telemetry.TelemetryBatchItem
+import com.evcs.favorites.domain.Station24hHistoryData
 import com.evcs.favorites.domain.Station24hStats
 import com.evcs.favorites.domain.Station24hStatsCalculator
 import com.evcs.favorites.domain.StationAccessTokens
@@ -62,6 +63,23 @@ open class EvcsTelemetryRepository(
     }
 
     /**
+     * Step 3 (Modern): Retrieves 24-hour historical usage in compact bucketed or legacy raw format.
+     * Subclasses overriding only [fetch24hHistory] automatically route through their override.
+     */
+    open suspend fun fetch24hHistoryData(
+        stationId: String,
+        apiToken: String
+    ): Result<Station24hHistoryData> {
+        return if (this::class == EvcsTelemetryRepository::class) {
+            dataSource.fetch24hHistoryData(stationId, apiToken)
+        } else {
+            fetch24hHistory(stationId, apiToken).map { points ->
+                Station24hHistoryData.RawPoints(points)
+            }
+        }
+    }
+
+    /**
      * Computes 24h usage metrics using deterministic formulas matching EVCS production.
      */
     open fun calculate24hStats(
@@ -69,6 +87,16 @@ open class EvcsTelemetryRepository(
         totalPorts: Int
     ): Station24hStats {
         return statsCalculator.calculate(points, totalPorts)
+    }
+
+    /**
+     * Computes 24h usage metrics from unified [Station24hHistoryData] (compact buckets or raw points).
+     */
+    open fun calculate24hStats(
+        history: Station24hHistoryData,
+        totalPorts: Int
+    ): Station24hStats {
+        return statsCalculator.calculate(history, totalPorts)
     }
 
     /**

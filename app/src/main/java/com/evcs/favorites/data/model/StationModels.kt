@@ -118,7 +118,10 @@ data class SearchStationRaw(
     val distance: Double? = null,
     val evse: String? = null,
     val totalCharging: Int? = null,
-    val chargingKw: JsonElement? = null
+    val chargingKw: JsonElement? = null,
+    val u: String? = null,
+    val serviceInfo: List<String>? = null,
+    val order: Double? = null
 ) {
     val chargingKwBreakdown: Map<String, Int>
         get() = when (val elem = chargingKw) {
@@ -211,7 +214,8 @@ data class Station(
     val workingTimeDescription: String = "24/7",
     val distanceKm: Double? = null,
     val drivingMetrics: DrivingMetrics? = null,
-    val evse: String = "VinFast"
+    val evse: String = "VinFast",
+    val serviceInfo: List<String> = emptyList()
 ) {
     /**
      * Primary image URL, prioritizing the first photo in [images], falling back to legacy [image].
@@ -236,5 +240,13 @@ data class Station(
      */
     val effectiveDurationSeconds: Long?
         get() = drivingMetrics?.durationSeconds
+
+    /**
+     * Returns total DC charging plug count (> 22kW) when present, falling back to [totalPlugs].
+     */
+    fun dcTotalPlugsOrFallback(): Int {
+        val dcPlugs = powers.filter { it.typeWatts > 22_000L }.sumOf { it.totalPlugs }
+        return if (dcPlugs > 0) dcPlugs else totalPlugs
+    }
 }
 

@@ -300,10 +300,15 @@ class StationDetailCoordinator(
                 }
                 if (chargingResult.isSuccess) {
                     val telemetry = chargingResult.getOrThrow()
-                    val livePorts = if (station.powers.isNotEmpty()) {
+                    val derivedPorts = if (station.powers.isNotEmpty()) {
                         StationTelemetryParser.derivePortStatuses(station.powers, telemetry.busyByKw)
                     } else {
                         StationTelemetryParser.derivePortStatuses(station.connectors, telemetry.busyByKw)
+                    }
+                    val livePorts = if (derivedPorts.isEmpty() && !telemetry.portsHtml.isNullOrBlank()) {
+                        StationTelemetryParser.parsePortsHtml(telemetry.portsHtml)
+                    } else {
+                        derivedPorts
                     }
                     _stationDetailState.update {
                         it.copy(
@@ -315,7 +320,11 @@ class StationDetailCoordinator(
                     }
 
                     // Stage 3: Telemetry Ping fire-and-forget
-                    val totalBusy = livePorts.sumOf { it.busyCount }
+                    val totalBusy = if (telemetry.totalPorts > 0 || telemetry.charging > 0) {
+                        telemetry.charging
+                    } else {
+                        livePorts.sumOf { it.busyCount }
+                    }
                     coroutineScope.launch(ioDispatcher) {
                         try {
                             telemetryRepository.sendTelemetryUpdate(
@@ -334,12 +343,14 @@ class StationDetailCoordinator(
                     try {
                         withTimeoutOrNull(statsTimeoutMs) {
                             val historyResult = withContext(ioDispatcher) {
-                                telemetryRepository.fetch24hHistory(station.id, tokens.apiToken)
+                                telemetryRepository.fetch24hHistoryData(station.id, tokens.apiToken)
                             }
                             if (historyResult.isSuccess) {
-                                val points = historyResult.getOrThrow()
-                                if (points.isNotEmpty()) {
-                                    val stats = telemetryRepository.calculate24hStats(points, station.totalPlugs)
+                                val history = historyResult.getOrThrow()
+                                if (!history.isEmpty) {
+                                    val effectiveTotalPorts = telemetry.totalPorts.takeIf { it > 0 }
+                                        ?: station.dcTotalPlugsOrFallback()
+                                    val stats = telemetryRepository.calculate24hStats(history, effectiveTotalPorts)
                                     _stationDetailState.update {
                                         it.copy(
                                             isLoadingStats = false,
@@ -404,7 +415,7 @@ class StationDetailCoordinator(
             val isPureAc = station.powers.isNotEmpty() && station.powers.all { it.typeWatts <= 22000L }
             val isHereStation = station.id.startsWith("here_", ignoreCase = true)
             val isNotVinFast = !station.evse.equals("VinFast", ignoreCase = true)
-            val hasNoDc = !station.hasDcPorts()
+            val hasNoDc = (station.powers.isNotEmpty() || station.connectors.isNotBlank()) && !station.hasDcPorts()
             return isPureAc || isHereStation || isNotVinFast || hasNoDc
         }
     }

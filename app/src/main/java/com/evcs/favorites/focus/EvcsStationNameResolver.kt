@@ -153,7 +153,7 @@ open class EvcsStationNameResolver(
         private val HTML_MEDIA_JSON_ARRAY_REGEX = Regex(""""media"\s*:\s*\[([^\]]*)\]""", RegexOption.IGNORE_CASE)
         private val QUOTED_STRING_REGEX = Regex(""""([^"]+)"""")
         private val HTML_MEDIA_URL_REGEX = Regex(
-            """(?:(?:https?://[^"'\s<>]+/)?(?:/)?media\?file=[^&"'<>\s]+|https://cpo-prod-s3\.vinfastauto\.com/[^\s"'<>]+)""",
+            """(?:(?:https?://[^"'\s<>]+/)?(?:/)?media\?file=[^&"'<>\s]+|https?://(?:cpo-prod-s3\.vinfastauto\.com|media\.evcs\.vn)/[^\s"'<>]+)""",
             RegexOption.IGNORE_CASE
         )
 
