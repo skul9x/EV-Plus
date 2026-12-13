@@ -234,7 +234,7 @@ class AndroidAutoContractVerificationTest {
         val screenManager = testCarContext.getCarService(ScreenManager::class.java)
         assertNotNull("ScreenManager must be available in CarContext", screenManager)
 
-        val mainScreen = MainCarScreen(testCarContext)
+        val mainScreen = MainCarScreen(testCarContext, stationProvider = { emptyList() })
         screenManager.push(mainScreen)
         assertEquals("Initial stack size must be 1", 1, screenManager.stackSize)
         assertTrue(AndroidAutoContractValidator.validateScreenBackstackDepth(screenManager.stackSize).isValid)
