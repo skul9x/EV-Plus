@@ -77,12 +77,16 @@ class FavoritesRoutingViewModelTest {
 
     private var currentTime: Long = 1_000_000L
 
-    class FakeRoutingCoordinator : MultiTierRoutingCoordinator() {
+    class FakeRoutingCoordinator(
+        private val clockProvider: () -> Long = { System.currentTimeMillis() }
+    ) : MultiTierRoutingCoordinator() {
         var callCount = 0
         var lastOriginLat: Double? = null
         var lastOriginLng: Double? = null
         var lastDestinations: List<RoutingDestination> = emptyList()
         var lastSettings: RoutingSettings? = null
+        var lastResult: Map<String, DrivingMetrics> = emptyMap()
+        var lastCallTimeMs: Long = 0L
         var beforeCalculateRouteHook: (suspend () -> Unit)? = null
 
         var customMetricsProvider: (destinations: List<RoutingDestination>) -> Map<String, DrivingMetrics> = { dests ->
@@ -100,6 +104,25 @@ class FavoritesRoutingViewModelTest {
             originLat: Double,
             originLng: Double,
             destinations: List<RoutingDestination>,
+            settings: RoutingSettings,
+            forceRefresh: Boolean
+        ): Map<String, DrivingMetrics> {
+            if (!forceRefresh &&
+                callCount > 0 &&
+                (clockProvider() - lastCallTimeMs) < 180_000L &&
+                lastOriginLat == originLat &&
+                lastOriginLng == originLng &&
+                lastDestinations == destinations
+            ) {
+                return lastResult
+            }
+            return calculateRoutes(originLat, originLng, destinations, settings)
+        }
+
+        override suspend fun calculateRoutes(
+            originLat: Double,
+            originLng: Double,
+            destinations: List<RoutingDestination>,
             settings: RoutingSettings
         ): Map<String, DrivingMetrics> {
             beforeCalculateRouteHook?.invoke()
@@ -108,7 +131,8 @@ class FavoritesRoutingViewModelTest {
             lastOriginLng = originLng
             lastDestinations = destinations
             lastSettings = settings
-            return customMetricsProvider(destinations)
+            lastCallTimeMs = clockProvider()
+            return customMetricsProvider(destinations).also { lastResult = it }
         }
     }
 
@@ -175,7 +199,7 @@ class FavoritesRoutingViewModelTest {
         repository = EvcsRepository(apiClient = apiClient, cacheStorage = sessionStorage, autoResolveCoordinates = false)
         authEngine = AuthEngine(sessionManager, okHttpClient, baseUrl)
         prefsManager = RoutingPreferencesManager(storage = sessionStorage)
-        fakeCoordinator = FakeRoutingCoordinator()
+        fakeCoordinator = FakeRoutingCoordinator(clockProvider = { currentTime })
         currentTime = 1_000_000L
     }
 
@@ -522,6 +546,7 @@ class FavoritesRoutingViewModelTest {
         val refreshJob = viewModel.refresh()
         refreshJob.join()
         viewModel.routingJob?.join()
+        testScheduler.advanceUntilIdle()
 
         // refresh() must invalidate cache and query coordinator freshly
         assertEquals("Pull-to-refresh must force fresh coordinator query", baseCallCount + 1, fakeCoordinator.callCount)

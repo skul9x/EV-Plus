@@ -303,6 +303,7 @@ class SmartFilterDependencyWiringAndSyncTest {
         // 1. Enter DC mode, then exit DC mode -> verify selectedWattages remains empty and legacy cleared
         legacyFilterPreferences.saveSelectedWattages(setOf(WattageOption.KW_250))
         vm.enterDcMode()
+        advanceUntilIdle()
         assertTrue(vm.uiState.value.selectedWattages.isEmpty())
         assertTrue(legacyFilterPreferences.getSelectedWattages().isEmpty())
 

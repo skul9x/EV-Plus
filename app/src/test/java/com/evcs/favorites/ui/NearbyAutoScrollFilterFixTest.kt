@@ -146,6 +146,16 @@ class NearbyAutoScrollFilterFixTest {
 
         fakeRepo.nearbyResult = Result.success(listOf(stationAcAndDc, stationDcOnly, stationAcOnly))
 
+        val fakeHereClient = object : com.evcs.favorites.data.network.here.HereEvApiClient() {
+            override suspend fun fetchNearbyAvailableAcStations(
+                latitude: Double,
+                longitude: Double,
+                radiusMeters: Int,
+                maxLimit: Int,
+                nameResolver: com.evcs.favorites.focus.EvcsStationNameResolver?
+            ): Result<List<Station>> = Result.success(listOf(stationAcOnly))
+        }
+
         viewModel = NearbyViewModel(
             repository = fakeRepo,
             sessionManager = sessionManager,
@@ -155,6 +165,7 @@ class NearbyAutoScrollFilterFixTest {
             filterPreferences = filterPreferences,
             smartFilterPreferences = smartFilterPreferences,
             telemetryRepository = telemetryRepo,
+            hereEvApiClient = fakeHereClient,
             dispatcher = testDispatcher,
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher

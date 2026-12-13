@@ -222,7 +222,7 @@ class SingleFlightRequestDeduplicationTest {
                 if (path.contains("favorite.html")) {
                     favoriteCallCount.incrementAndGet()
                     Thread.sleep(150)
-                    return MockResponse().setResponseCode(200).setBody("""{"server": []}""")
+                    return MockResponse().setResponseCode(200).setBody("""{"code": 200000, "data": []}""")
                 }
                 return MockResponse().setResponseCode(404)
             }
@@ -256,7 +256,7 @@ class SingleFlightRequestDeduplicationTest {
                 if (path.contains("search")) {
                     searchCallCount.incrementAndGet()
                     Thread.sleep(150)
-                    return MockResponse().setResponseCode(200).setBody("""{"server": []}""")
+                    return MockResponse().setResponseCode(200).setBody("""{"code": 200000, "data": []}""")
                 }
                 return MockResponse().setResponseCode(404)
             }

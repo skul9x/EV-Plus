@@ -89,14 +89,10 @@ class R8ProGuardConfigurationVerificationTest {
             content.contains("okhttp3.internal.publicsuffix.PublicSuffixDatabase")
         )
 
-        // 3. AndroidX Security Crypto
+        // 3. Keystore AES-GCM & DataStore (androidx.security.crypto removed in Phase 02)
         assertTrue(
-            "Must preserve androidx.security.crypto members",
-            content.contains("androidx.security.crypto.**")
-        )
-        assertTrue(
-            "Must include -dontwarn androidx.security.crypto",
-            content.contains("-dontwarn androidx.security.crypto.**")
+            "Must not retain legacy androidx.security.crypto rules after migration",
+            !content.contains("androidx.security.crypto.EncryptedSharedPreferences")
         )
 
         // 4. Google Play Services Location

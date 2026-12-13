@@ -99,7 +99,7 @@ class AppDebugLoggerPipelineTest {
         assertEquals(DebugLogLevel.INFO, log.level)
         assertEquals(200, log.statusCode)
         assertEquals("GET", log.method)
-        assertEquals(targetUrl, log.endpointUrl)
+        assertEquals(targetUrl.replace("?t=test", "?t=[REDACTED]"), log.endpointUrl)
         assertTrue(log.latencyMs != null && log.latencyMs!! >= 0)
         assertEquals(responseBodyJson, log.responseSnippet)
     }

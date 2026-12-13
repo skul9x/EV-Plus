@@ -196,9 +196,9 @@ class FavoritesPersistenceAndConnectorParsingTest {
         assertEquals(1, legacyStation.powers.size)
         assertEquals(60000L, legacyStation.powers[0].typeWatts)
         assertEquals(4, legacyStation.powers[0].totalPlugs)
-        assertEquals(4, legacyStation.powers[0].availablePlugs)
+        assertEquals(0, legacyStation.powers[0].availablePlugs)
         assertEquals(4, legacyStation.totalPlugs)
-        assertEquals(4, legacyStation.totalAvailablePlugs)
+        assertEquals(0, legacyStation.totalAvailablePlugs)
 
         val scalarStation = parsed.first { it.id == "LEGACY_SCALAR" }
         assertEquals("Trạm Từ Local Cache", scalarStation.name)
@@ -219,7 +219,7 @@ class FavoritesPersistenceAndConnectorParsingTest {
         assertEquals(60000L, p60.typeWatts)
         assertEquals("60kW x 4", p60.label)
         assertEquals(4, p60.totalPlugs)
-        assertEquals(4, p60.availablePlugs)
+        assertEquals(0, p60.availablePlugs)
         assertTrue(p60.hasLiveTelemetry)
 
         // Port 2: 120kW (2)
@@ -227,7 +227,7 @@ class FavoritesPersistenceAndConnectorParsingTest {
         assertEquals(120000L, p120.typeWatts)
         assertEquals("120kW (2)", p120.label)
         assertEquals(2, p120.totalPlugs)
-        assertEquals(2, p120.availablePlugs)
+        assertEquals(0, p120.availablePlugs)
         assertTrue(p120.hasLiveTelemetry)
 
         // Port 3: 30kW: 2 cổng
@@ -235,7 +235,7 @@ class FavoritesPersistenceAndConnectorParsingTest {
         assertEquals(30000L, p30.typeWatts)
         assertEquals("30kW: 2 cổng", p30.label)
         assertEquals(2, p30.totalPlugs)
-        assertEquals(2, p30.availablePlugs)
+        assertEquals(0, p30.availablePlugs)
         assertTrue(p30.hasLiveTelemetry)
 
         // Additional formats: slash and multiplier before

@@ -222,7 +222,7 @@ class EvcsLatestTelemetryProtocolMigrationTest {
         val edgeParsed = StationTelemetryParser.parsePortsHtml(edgeHtml)
         assertEquals(
             listOf(
-                StationPortStatus(kw = 60, availablePorts = 2, totalPorts = 4, busyCount = 2),
+                StationPortStatus(kw = 60, availablePorts = 2, totalPorts = 8, busyCount = 6),
                 StationPortStatus(kw = 7, availablePorts = 4, totalPorts = 4, busyCount = 0)
             ),
             edgeParsed

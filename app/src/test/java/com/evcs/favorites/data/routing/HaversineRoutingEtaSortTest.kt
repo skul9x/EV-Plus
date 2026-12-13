@@ -64,6 +64,16 @@ class HaversineRoutingEtaSortTest {
             originLat: Double,
             originLng: Double,
             destinations: List<RoutingDestination>,
+            settings: RoutingSettings,
+            forceRefresh: Boolean
+        ): Map<String, DrivingMetrics> {
+            return calculateRoutes(originLat, originLng, destinations, settings)
+        }
+
+        override suspend fun calculateRoutes(
+            originLat: Double,
+            originLng: Double,
+            destinations: List<RoutingDestination>,
             settings: RoutingSettings
         ): Map<String, DrivingMetrics> {
             return customMetricsProvider(destinations)

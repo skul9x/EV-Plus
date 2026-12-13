@@ -19,6 +19,9 @@ class EvcsHostScopedCookieJar(
 ) : CookieJar {
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (url.encodedPath.startsWith("/history")) {
+            return emptyList()
+        }
         val allowedHost = allowedHostProvider()?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
         if (!url.host.equals(allowedHost, ignoreCase = true)) {
             return emptyList()

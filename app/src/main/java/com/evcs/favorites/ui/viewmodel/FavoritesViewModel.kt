@@ -514,9 +514,12 @@ class FavoritesViewModel(
         stations: List<Station>,
         userLat: Double,
         userLon: Double,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        cancelExisting: Boolean = true
     ): Job {
-        routingJob?.cancel()
+        if (cancelExisting) {
+            routingJob?.cancel()
+        }
 
         val job = viewModelScope.launch(ioDispatcher) {
             val validStations = stations.filterNot { it.latitude == 0.0 && it.longitude == 0.0 }
@@ -679,7 +682,8 @@ class FavoritesViewModel(
                         stations = step1Stations,
                         userLat = latitude,
                         userLon = longitude,
-                        forceRefresh = true
+                        forceRefresh = true,
+                        cancelExisting = false
                     ).join()
                 }
                 routingJob = job

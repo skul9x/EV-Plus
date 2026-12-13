@@ -198,6 +198,8 @@ class HereMatrixAndValhallaRoutingClientsTest {
     @Test
     fun testHereMatrix_bearerAuth_and_401FallbackToApiKey() = runBlocking {
         val oauthManager = HereOAuthManager(
+            accessKeyId = "test-key-id",
+            accessKeySecret = "test-key-secret",
             tokenUrl = mockServer.url("/oauth2/token").toString(),
             client = okHttpClient,
             timeProvider = { 1_000_000L }

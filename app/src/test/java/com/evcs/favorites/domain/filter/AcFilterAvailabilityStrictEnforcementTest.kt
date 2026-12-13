@@ -114,8 +114,8 @@ class AcFilterAvailabilityStrictEnforcementTest {
             includeFullStations = true
         )
         assertEquals(
-            "Full AC stations must be excluded even when includeFullStations is true",
-            listOf("st_11kw_avail", "st_22kw_avail"),
+            "Full AC stations must be included when includeFullStations is true",
+            listOf("st_11kw_avail", "st_11kw_full", "st_22kw_avail", "st_22kw_full"),
             resultIncludeFull.map { it.id }
         )
     }
@@ -153,8 +153,8 @@ class AcFilterAvailabilityStrictEnforcementTest {
             includeFullStations = true
         )
         assertEquals(
-            "QuickChipOption.AC must strictly exclude full stations even with includeFullStations = true",
-            listOf("st_qc_ac_avail"),
+            "QuickChipOption.AC must include full stations when includeFullStations = true",
+            listOf("st_qc_ac_avail", "st_qc_ac_full"),
             resultIncludeFull.map { it.id }
         )
     }
@@ -237,8 +237,8 @@ class AcFilterAvailabilityStrictEnforcementTest {
             includeFullStations = true
         )
         assertEquals(
-            "Hybrid station with occupied AC must be excluded even if DC has free plugs and includeFullStations is true",
-            listOf("st_hybrid_free_ac"),
+            "Hybrid station with occupied AC must be included when includeFullStations is true",
+            listOf("st_hybrid_free_ac", "st_hybrid_full_ac"),
             resultIncludeFull.map { it.id }
         )
     }

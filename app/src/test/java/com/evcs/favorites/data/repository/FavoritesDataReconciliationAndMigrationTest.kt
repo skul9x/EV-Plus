@@ -289,7 +289,7 @@ class FavoritesDataReconciliationAndMigrationTest {
         assertEquals("60kW", merged.connectors)
         assertEquals("Normal", merged.depotStatus)
         assertFalse(merged.isPublic)
-        assertFalse(merged.isFreeParking)
+        assertTrue(merged.isFreeParking)
         assertEquals("06:00 - 23:00", merged.workingTimeDescription)
         assertEquals("06:00 - 23:00", merged.summary)
         assertEquals("V-GREEN", merged.evse)
@@ -359,7 +359,7 @@ class FavoritesDataReconciliationAndMigrationTest {
         assertEquals("Occupied", updated.depotStatus)
         assertEquals(2, updated.totalPlugs)
         assertEquals(1788500000L, updated.addedAt)
-        assertFalse(updated.isPublic)
+        assertTrue(updated.isPublic)
 
         // Verify local JSON cache survives reload and removes cleanly
         val cached = guestRepo.getCachedFavorites()

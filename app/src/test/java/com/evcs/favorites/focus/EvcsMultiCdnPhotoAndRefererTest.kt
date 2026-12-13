@@ -172,51 +172,62 @@ class EvcsMultiCdnPhotoAndRefererTest {
 
     @Test
     fun `EvcsMediaRefererInterceptor injects Referer only for media evcs vn and never leaks to other hosts`() {
-        val loopbackDns = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> =
-                listOf(InetAddress.getLoopbackAddress())
+        val interceptor = EvcsMediaRefererInterceptor()
+        val dummyClient = OkHttpClient()
+        fun intercept(request: Request): Request {
+            lateinit var seenRequest: Request
+            val chain = object : okhttp3.Interceptor.Chain {
+                override fun request(): Request = request
+                override fun proceed(req: Request): okhttp3.Response {
+                    seenRequest = req
+                    return okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .build()
+                }
+                override fun connection(): okhttp3.Connection? = null
+                override fun call(): okhttp3.Call = dummyClient.newCall(request)
+                override fun connectTimeoutMillis(): Int = 1000
+                override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+                override fun readTimeoutMillis(): Int = 1000
+                override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+                override fun writeTimeoutMillis(): Int = 1000
+                override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+            }
+            interceptor.intercept(chain)
+            return seenRequest
         }
-        val client = OkHttpClient.Builder()
-            .dns(loopbackDns)
-            .addInterceptor(EvcsMediaRefererInterceptor())
-            .build()
 
-        val port = mockWebServer.port
-        repeat(7) {
-            mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
-        }
+        // 1. Exact HTTPS host media.evcs.vn -> injects default Referer
+        val req1 = intercept(Request.Builder().url("https://media.evcs.vn/c.bni13294/01.webp").build())
+        assertEquals("https://evcs.vn/", req1.header("Referer"))
 
-        // 1. Exact host media.evcs.vn -> injects default Referer
-        client.newCall(Request.Builder().url("http://media.evcs.vn:$port/c.bni13294/01.webp").build())
-            .execute().close()
-        assertEquals("https://evcs.vn/", mockWebServer.takeRequest().getHeader("Referer"))
+        // 2. Case-insensitive HTTPS host MEDIA.EVCS.VN -> injects default Referer
+        val req2 = intercept(Request.Builder().url("https://MEDIA.EVCS.VN/c.bni13294/02.webp").build())
+        assertEquals("https://evcs.vn/", req2.header("Referer"))
 
-        // 2. Case-insensitive host MEDIA.EVCS.VN -> injects default Referer
-        client.newCall(Request.Builder().url("http://MEDIA.EVCS.VN:$port/c.bni13294/02.webp").build())
-            .execute().close()
-        assertEquals("https://evcs.vn/", mockWebServer.takeRequest().getHeader("Referer"))
-
-        // 3. Explicit custom Referer on media.evcs.vn -> preserved
-        client.newCall(
+        // 3. Explicit custom Referer on HTTPS media.evcs.vn -> preserved
+        val req3 = intercept(
             Request.Builder()
-                .url("http://media.evcs.vn:$port/c.bni13294/03.webp")
+                .url("https://media.evcs.vn/c.bni13294/03.webp")
                 .header("Referer", "https://evcs.vn/custom-station.html")
                 .build()
-        ).execute().close()
-        assertEquals("https://evcs.vn/custom-station.html", mockWebServer.takeRequest().getHeader("Referer"))
-
-        // 4. Non-matching hosts -> no Referer leaked
-        val nonMatchingHosts = listOf(
-            "cpo-prod-s3.vinfastauto.com",
-            "evil-media.evcs.vn",
-            "media.evcs.vn.attacker.com",
-            "evcs.vn"
         )
-        for (host in nonMatchingHosts) {
-            client.newCall(Request.Builder().url("http://$host:$port/img.webp").build())
-                .execute().close()
-            val recorded = mockWebServer.takeRequest()
-            assertNull("Expected no Referer header for host $host", recorded.getHeader("Referer"))
+        assertEquals("https://evcs.vn/custom-station.html", req3.header("Referer"))
+
+        // 4. Plaintext HTTP and non-matching hosts -> no Referer leaked
+        val nonMatchingUrls = listOf(
+            "http://media.evcs.vn/c.bni13294/01.webp",
+            "https://cpo-prod-s3.vinfastauto.com/img.webp",
+            "https://evil-media.evcs.vn/img.webp",
+            "https://media.evcs.vn.attacker.com/img.webp",
+            "https://evcs.vn/img.webp"
+        )
+        for (url in nonMatchingUrls) {
+            val recorded = intercept(Request.Builder().url(url).build())
+            assertNull("Expected no Referer header for $url", recorded.header("Referer"))
         }
     }
 
@@ -236,7 +247,7 @@ class EvcsMultiCdnPhotoAndRefererTest {
             ?: throw AssertionError("EvPlusApplication.kt not found")
         val source = appFile.readText()
         assertTrue(source.contains(".cache(null)"))
-        assertTrue(source.contains(".addInterceptor(EvcsMediaRefererInterceptor())"))
+        assertTrue(source.contains(".addNetworkInterceptor(EvcsMediaRefererInterceptor())"))
         assertFalse(source.contains("AppOkHttpClientProvider.getSharedClient().newBuilder().addInterceptor"))
     }
 }
