@@ -4,6 +4,10 @@ import com.evcs.favorites.data.auth.InMemorySessionStorage
 import com.evcs.favorites.data.preferences.FocusModePreferences
 import com.evcs.favorites.data.preferences.OrientationPreferences
 import com.evcs.favorites.data.preferences.StartupOrientation
+import com.evcs.favorites.data.routing.RoutingEngineMode
+import com.evcs.favorites.data.routing.RoutingEngineType
+import com.evcs.favorites.data.routing.RoutingPreferencesManager
+import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.domain.model.CustomFilterConfig
 import com.evcs.favorites.domain.model.CustomFilterMode
 import com.evcs.favorites.domain.model.QuickChipOption
@@ -221,6 +225,22 @@ class SettingsScreenComponentsAndAutoSaveTest {
         // Alter initial configuration
         orientationPrefs.setStartupOrientation(StartupOrientation.LANDSCAPE)
         focusPrefs.setVoiceAlertEnabled(false)
+        val routingPrefs = RoutingPreferencesManager(storage = storage)
+        routingPrefs.saveSettings(
+            RoutingSettings(
+                preferredEngine = RoutingEngineMode.OSRM_ONLY,
+                fallbackOrder = listOf(
+                    RoutingEngineType.OSRM,
+                    RoutingEngineType.VALHALLA,
+                    RoutingEngineType.HERE,
+                    RoutingEngineType.GOOGLE
+                ),
+                autoFallbackEnabled = false,
+                googleApiKey = "test-key",
+                customOsrmServerUrl = "https://osrm.example.com"
+            )
+        )
+        var resetRoutingCalled = false
 
         var lastSavedFilter: CustomFilterConfig? = CustomFilterConfig(
             mode = CustomFilterMode.CUSTOM_RANGE,
@@ -238,7 +258,9 @@ class SettingsScreenComponentsAndAutoSaveTest {
             orientationPrefs = orientationPrefs,
             focusPrefs = focusPrefs,
             onSaveCustomFilter = { lastSavedFilter = it },
-            onAutoSaveTriggered = { autoSaveDispatched = true }
+            onAutoSaveTriggered = { autoSaveDispatched = true },
+            routingPrefs = routingPrefs,
+            onResetRouting = { resetRoutingCalled = true }
         )
 
         // Verify clean restoration to initial factory defaults
@@ -266,6 +288,12 @@ class SettingsScreenComponentsAndAutoSaveTest {
             "Auto-save callback must be invoked on reset",
             autoSaveDispatched
         )
+        assertTrue("onResetRouting callback must be invoked", resetRoutingCalled)
+        assertEquals(RoutingEngineMode.AUTO, routingPrefs.settings.value.preferredEngine)
+        assertEquals(RoutingSettings.DEFAULT_FALLBACK_ORDER, routingPrefs.settings.value.fallbackOrder)
+        assertTrue(routingPrefs.settings.value.autoFallbackEnabled)
+        assertEquals("", routingPrefs.settings.value.googleApiKey)
+        assertNull(routingPrefs.settings.value.customOsrmServerUrl)
     }
 
     // 5. Absence of DebugLogViewerCard in Settings Screen & Components

@@ -40,6 +40,7 @@ class RoutingPreferencesManager(
         const val KEY_PREFERRED_ENGINE = "routing_preferred_engine"
         const val KEY_AUTO_FALLBACK = "routing_auto_fallback"
         const val KEY_CUSTOM_OSRM_URL = "routing_custom_osrm_url"
+        const val KEY_FALLBACK_ORDER = "routing_fallback_order"
 
         /**
          * Factory helper for production Android application instantiation.
@@ -61,6 +62,7 @@ class RoutingPreferencesManager(
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val stateLock = Any()
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<RoutingSettings> = _settings.asStateFlow()
@@ -96,13 +98,22 @@ class RoutingPreferencesManager(
 
         val fallbackStr = storage.getString(KEY_AUTO_FALLBACK)
         val fallback = fallbackStr?.toBooleanStrictOrNull() ?: true
-        val customOsrm = storage.getString(KEY_CUSTOM_OSRM_URL)
+        val customOsrm = storage.getString(KEY_CUSTOM_OSRM_URL)?.trim()?.takeIf { it.isNotBlank() }
+        val rawOrderTokens = storage.getString(KEY_FALLBACK_ORDER)
+            ?.split(",")
+            ?.mapNotNull { token ->
+                val trimmed = token.trim()
+                if (trimmed.isEmpty()) null
+                else runCatching { RoutingEngineType.valueOf(trimmed) }.getOrNull()
+            }
+        val fallbackOrder = RoutingSettings.normalizeFallbackOrder(rawOrderTokens)
 
         return RoutingSettings(
             googleApiKey = apiKey,
             preferredEngine = engine,
             autoFallbackEnabled = fallback,
-            customOsrmServerUrl = customOsrm
+            customOsrmServerUrl = customOsrm,
+            fallbackOrder = fallbackOrder
         )
     }
 
@@ -110,43 +121,100 @@ class RoutingPreferencesManager(
      * Persists updated routing settings to secure storage and emits the new state to observers.
      */
     fun saveSettings(newSettings: RoutingSettings) {
-        if (newSettings.googleApiKey.isNotBlank()) {
-            secureStorage.putString(KEY_GOOGLE_API_KEY, newSettings.googleApiKey)
-        } else {
-            secureStorage.remove(KEY_GOOGLE_API_KEY)
+        synchronized(stateLock) {
+            val normalizedSettings = newSettings.copy(
+                googleApiKey = newSettings.googleApiKey.trim(),
+                customOsrmServerUrl = newSettings.customOsrmServerUrl?.trim()?.takeIf { it.isNotBlank() },
+                fallbackOrder = RoutingSettings.normalizeFallbackOrder(newSettings.fallbackOrder)
+            )
+            if (normalizedSettings.googleApiKey.isNotBlank()) {
+                secureStorage.putString(KEY_GOOGLE_API_KEY, normalizedSettings.googleApiKey)
+            } else {
+                secureStorage.remove(KEY_GOOGLE_API_KEY)
+            }
+            if (secureStorage !== storage) {
+                storage.remove(KEY_GOOGLE_API_KEY)
+            }
+            storage.putString(KEY_PREFERRED_ENGINE, normalizedSettings.preferredEngine.name)
+            storage.putString(KEY_AUTO_FALLBACK, normalizedSettings.autoFallbackEnabled.toString())
+            if (normalizedSettings.customOsrmServerUrl != null) {
+                storage.putString(KEY_CUSTOM_OSRM_URL, normalizedSettings.customOsrmServerUrl)
+            } else {
+                storage.remove(KEY_CUSTOM_OSRM_URL)
+            }
+            storage.putString(
+                KEY_FALLBACK_ORDER,
+                normalizedSettings.fallbackOrder.joinToString(",") { it.name }
+            )
+            _settings.value = normalizedSettings
         }
-        if (secureStorage !== storage) {
-            storage.remove(KEY_GOOGLE_API_KEY)
-        }
-        storage.putString(KEY_PREFERRED_ENGINE, newSettings.preferredEngine.name)
-        storage.putString(KEY_AUTO_FALLBACK, newSettings.autoFallbackEnabled.toString())
-        if (newSettings.customOsrmServerUrl != null) {
-            storage.putString(KEY_CUSTOM_OSRM_URL, newSettings.customOsrmServerUrl)
-        } else {
-            storage.remove(KEY_CUSTOM_OSRM_URL)
-        }
-        _settings.value = newSettings
     }
 
     /**
      * Convenience updater for the Google API Key.
      */
     fun updateGoogleApiKey(apiKey: String) {
-        saveSettings(_settings.value.copy(googleApiKey = apiKey))
+        synchronized(stateLock) {
+            saveSettings(_settings.value.copy(googleApiKey = apiKey))
+        }
     }
 
     /**
      * Convenience updater for the preferred routing engine mode.
      */
     fun updatePreferredEngine(mode: RoutingEngineMode) {
-        saveSettings(_settings.value.copy(preferredEngine = mode))
+        synchronized(stateLock) {
+            saveSettings(_settings.value.copy(preferredEngine = mode))
+        }
     }
 
     /**
      * Convenience updater for auto-fallback cascading.
      */
     fun updateAutoFallback(enabled: Boolean) {
-        saveSettings(_settings.value.copy(autoFallbackEnabled = enabled))
+        synchronized(stateLock) {
+            saveSettings(_settings.value.copy(autoFallbackEnabled = enabled))
+        }
+    }
+
+    /**
+     * Convenience updater for the normalized routing fallback priority order.
+     */
+    fun updateFallbackOrder(order: List<RoutingEngineType>) {
+        synchronized(stateLock) {
+            saveSettings(_settings.value.copy(fallbackOrder = order))
+        }
+    }
+
+    /**
+     * Shifts [engine] by [delta] (-1 up, +1 down) in the persisted fallback order.
+     */
+    fun moveFallbackEngine(engine: RoutingEngineType, delta: Int) {
+        synchronized(stateLock) {
+            val current = _settings.value
+            val reordered = RoutingSettings.moveEngine(current.fallbackOrder, engine, delta)
+            if (reordered != current.fallbackOrder) {
+                saveSettings(current.copy(fallbackOrder = reordered))
+            }
+        }
+    }
+
+    /**
+     * Convenience updater for the custom OSRM server URL override.
+     */
+    fun updateCustomOsrmServerUrl(url: String?) {
+        synchronized(stateLock) {
+            saveSettings(_settings.value.copy(customOsrmServerUrl = url))
+        }
+    }
+
+    /**
+     * Resets all routing preferences (including encrypted Google API key) back to defaults.
+     */
+    fun resetToDefaults() {
+        synchronized(stateLock) {
+            saveSettings(RoutingSettings())
+        }
     }
 
     /**

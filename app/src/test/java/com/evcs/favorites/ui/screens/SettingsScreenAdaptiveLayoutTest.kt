@@ -30,12 +30,13 @@ class SettingsScreenAdaptiveLayoutTest {
     fun testMasterDetailCategorySwitchingAndLandscapeContract() {
         // Verify category count and strict sequence
         val categories = SettingsCategory.entries
-        assertEquals("Master-Detail layout must define exactly 4 functional categories", 4, categories.size)
+        assertEquals("Master-Detail layout must define exactly 5 functional categories", 5, categories.size)
 
         assertEquals("Index 0 must be DISPLAY", SettingsCategory.DISPLAY, categories[0])
         assertEquals("Index 1 must be VOICE", SettingsCategory.VOICE, categories[1])
         assertEquals("Index 2 must be FILTER", SettingsCategory.FILTER, categories[2])
-        assertEquals("Index 3 must be ABOUT", SettingsCategory.ABOUT, categories[3])
+        assertEquals("Index 3 must be ROUTING", SettingsCategory.ROUTING, categories[3])
+        assertEquals("Index 4 must be ABOUT", SettingsCategory.ABOUT, categories[4])
 
         // Verify titles and subtitles for glanceability
         assertEquals("Hiển thị & Xe", SettingsCategory.DISPLAY.title)
@@ -46,6 +47,9 @@ class SettingsScreenAdaptiveLayoutTest {
 
         assertEquals("Bộ lọc công suất", SettingsCategory.FILTER.title)
         assertEquals("Công suất sạc trạm (kW)", SettingsCategory.FILTER.subtitle)
+
+        assertEquals("Quãng đường & Dẫn đường", SettingsCategory.ROUTING.title)
+        assertEquals("Nguồn định tuyến & thứ tự dự phòng", SettingsCategory.ROUTING.subtitle)
 
         assertEquals("Thông tin ứng dụng", SettingsCategory.ABOUT.title)
         assertEquals("Phiên bản, tác giả & bản quyền", SettingsCategory.ABOUT.subtitle)
@@ -63,6 +67,9 @@ class SettingsScreenAdaptiveLayoutTest {
 
         onSelectCategory(SettingsCategory.FILTER)
         assertEquals(SettingsCategory.FILTER, currentCategory)
+
+        onSelectCategory(SettingsCategory.ROUTING)
+        assertEquals(SettingsCategory.ROUTING, currentCategory)
 
         onSelectCategory(SettingsCategory.ABOUT)
         assertEquals(SettingsCategory.ABOUT, currentCategory)
@@ -97,21 +104,24 @@ class SettingsScreenAdaptiveLayoutTest {
         assertTrue("Portrait must use verticalScroll", code.contains(".verticalScroll(scrollState)"))
         assertTrue("Portrait must handle IME insets via imePadding", code.contains(".imePadding()"))
 
-        // Verify logical sequence within SettingsScreenPortrait: Display -> Voice -> Filter -> About
+        // Verify logical sequence within SettingsScreenPortrait: Display -> Voice -> Filter -> Routing -> About
         val portraitCode = code.substringAfter("fun SettingsScreenPortrait")
         val displayIndex = portraitCode.indexOf("StartupOrientationCard")
         val voiceIndex = portraitCode.indexOf("FocusModeVoiceAlertCard")
         val filterIndex = portraitCode.indexOf("CustomFilterSettingsCard")
+        val routingIndex = portraitCode.indexOf("RoutingLiveStatusCard")
         val aboutIndex = portraitCode.indexOf("AboutAppCard")
 
         assertTrue("Display card must be present in portrait", displayIndex > 0)
         assertTrue("Voice card must be present in portrait", voiceIndex > 0)
         assertTrue("Filter card must be present in portrait", filterIndex > 0)
+        assertTrue("Routing card must be present in portrait", routingIndex > 0)
         assertTrue("About card must be present in portrait", aboutIndex > 0)
 
         assertTrue("Display must precede Voice in portrait sequence", displayIndex < voiceIndex)
         assertTrue("Voice must precede Filter in portrait sequence", voiceIndex < filterIndex)
-        assertTrue("Filter must precede About in portrait sequence", filterIndex < aboutIndex)
+        assertTrue("Filter must precede Routing in portrait sequence", filterIndex < routingIndex)
+        assertTrue("Routing must precede About in portrait sequence", routingIndex < aboutIndex)
     }
 
     // 3. Full-screen rendering without modal/overlay background underlays
@@ -162,6 +172,8 @@ class SettingsScreenAdaptiveLayoutTest {
         assertTrue("MainActivity must pass effectiveFocusPrefs", code.contains("focusModePreferences = effectiveFocusPrefs"))
         assertTrue("MainActivity must pass customFilterConfig", code.contains("customFilterConfig = nearbyUiState?.savedCustomConfig"))
         assertTrue("MainActivity must pass onSaveCustomFilter", code.contains("nearbyViewModel?.saveAndApplyCustomFilter(config)"))
+        assertTrue("MainActivity must pass routingPreferencesManager", code.contains("routingPreferencesManager = effectiveRoutingPrefs"))
+        assertTrue("MainActivity must pass routingCoordinator", code.contains("routingCoordinator = routingCoordinator"))
 
         // Verify Back navigation contract
         assertTrue("BackHandler should intercept SETTINGS tab", AppNavigationRailHelper.shouldInterceptBack(AppTab.SETTINGS))

@@ -336,7 +336,13 @@ class NetworkRoutingAndCoalescingOptimizationTest {
         val settings = RoutingSettings(
             googleApiKey = "test_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val startTime = System.currentTimeMillis()
@@ -404,7 +410,13 @@ class NetworkRoutingAndCoalescingOptimizationTest {
         val settings = RoutingSettings(
             googleApiKey = "test_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val startTime = System.currentTimeMillis()

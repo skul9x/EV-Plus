@@ -34,6 +34,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -108,6 +110,7 @@ class FavoritesViewModel(
      * Observes real-time routing preferences.
      */
     val routingSettings: StateFlow<RoutingSettings> = prefsManager.settings
+    private var previousRoutingSettings: RoutingSettings = prefsManager.settings.value
 
     @Volatile
     private var currentCoordinates: Pair<Double, Double>? = null
@@ -300,6 +303,23 @@ class FavoritesViewModel(
                     updateStationWithTelemetry(station.id, portStatuses)
                 }
             }
+        }
+
+        // Observe routing preferences changes from SettingsScreen
+        viewModelScope.launch(dispatcher) {
+            prefsManager.settings
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { newSettings ->
+                    if (newSettings != previousRoutingSettings) {
+                        previousRoutingSettings = newSettings
+                        invalidateRoutingCache()
+                        val state = _uiState.value
+                        if (currentCoordinates != null && state is FavoritesUiState.Success && state.stations.isNotEmpty()) {
+                            refreshRouting()
+                        }
+                    }
+                }
         }
     }
 
@@ -623,6 +643,7 @@ class FavoritesViewModel(
      * Updates routing preferences, invalidates routing cache, and triggers a fresh routing calculation.
      */
     fun updateRoutingSettings(settings: RoutingSettings): Job {
+        previousRoutingSettings = settings
         prefsManager.saveSettings(settings)
         invalidateRoutingCache()
         return refreshRouting()

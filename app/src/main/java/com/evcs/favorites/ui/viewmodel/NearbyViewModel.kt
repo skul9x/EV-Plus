@@ -234,9 +234,11 @@ class NearbyViewModel(
                 val keyChanged = newSettings.googleApiKey != previousRoutingSettings.googleApiKey
                 val osrmUrlChanged = newSettings.customOsrmServerUrl != previousRoutingSettings.customOsrmServerUrl
                 val fallbackChanged = newSettings.autoFallbackEnabled != previousRoutingSettings.autoFallbackEnabled
+                val fallbackOrderChanged = newSettings.fallbackOrder != previousRoutingSettings.fallbackOrder
 
-                if (engineChanged || keyChanged || osrmUrlChanged || fallbackChanged) {
+                if (engineChanged || keyChanged || osrmUrlChanged || fallbackChanged || fallbackOrderChanged) {
                     previousRoutingSettings = newSettings
+                    routingCoordinator.clearRoutingCache()
                     if (_uiState.value.top10DisplayStations.isNotEmpty() &&
                         _uiState.value.userLatitude != null &&
                         _uiState.value.userLongitude != null
@@ -896,6 +898,7 @@ class NearbyViewModel(
     fun updateRoutingSettings(settings: RoutingSettings): Job {
         previousRoutingSettings = settings
         prefsManager.saveSettings(settings)
+        routingCoordinator.clearRoutingCache()
         return recalculateRouting(settings)
     }
 

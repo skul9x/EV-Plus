@@ -1,58 +1,90 @@
 {
-  "updated_at": "2026-12-13T20:33:00+07:00",
+  "updated_at": "2026-12-14T16:56:00+07:00",
   "working_on": {
-    "feature": "Audit P0_CRITICAL & P1_HIGH Remediation",
-    "task": "Phase 06: Android 14 FGS, Android Auto Compliance & TTS Audio Focus (F-03, F-12, F-13)",
+    "feature": "Routing Settings, Custom Fallback Priority Order & Live Routing Status",
+    "task": "Completed Phase 04 (final phase): SettingsScreen Integration, DI Wiring & Cache Invalidation",
     "status": "completed",
     "files": [
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeForegroundService.kt",
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeRerouteTrampolineActivity.kt",
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeNotificationHelper.kt",
-      "app/src/main/AndroidManifest.xml",
-      "app/src/main/java/com/evcs/favorites/car/EvPlusCarSession.kt",
-      "app/src/main/java/com/evcs/favorites/car/StationDetailCarScreen.kt",
-      "app/src/main/java/com/evcs/favorites/car/CarStationFormatter.kt",
-      "app/src/main/java/com/evcs/favorites/car/MainCarScreen.kt",
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeVoiceAlertPolicy.kt",
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeTelemetryEngine.kt",
-      "app/src/main/java/com/evcs/favorites/focus/FocusModeTtsManager.kt",
-      "app/src/test/java/com/evcs/favorites/focus/Android14FgsCarAndTtsComplianceTest.kt",
-      "plans/261213-1825-audit-p0-p1-remediation/phase-06-android14-fgs-android-auto-compliance-and-tts-audio-focus.md"
+      "app/src/main/java/com/evcs/favorites/ui/components/SettingsComponents.kt",
+      "app/src/main/java/com/evcs/favorites/ui/screens/SettingsScreen.kt",
+      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+      "app/src/main/java/com/evcs/favorites/ui/viewmodel/NearbyViewModel.kt",
+      "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
+      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsRoutingIntegrationAndResetTest.kt",
+      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsScreenAdaptiveLayoutTest.kt",
+      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsScreenComponentsAndAutoSaveTest.kt",
+      "app/src/test/java/com/evcs/favorites/performance/NetworkRoutingAndCoalescingOptimizationTest.kt",
+      "plans/261214-1623-routing-settings-and-live-status/phase-04-settings-screen-integration-di-wiring-and-cache-invalidation.md",
+      "plans/261214-1623-routing-settings-and-live-status/plan.md"
     ],
     "blockers": [],
-    "notes": "Android14FgsCarAndTtsComplianceTest, all updated Phase 06 Car/Focus tests, and :app:lintRelease passed."
+    "notes": "All 4 phases of Routing Settings, Custom Fallback Priority Order & Live Routing Status are complete. Full :app:testDebugUnitTest and :app:lintRelease passed with 0 failures."
   },
   "pending_tasks": [],
   "recent_changes": [
     {
-      "timestamp": "2026-12-13T20:33:00+07:00",
-      "type": "android14_fgs_car_and_tts_compliance",
-      "description": "Completed Phase 06 of 261213-1825-audit-p0-p1-remediation: hardened FocusModeForegroundService (DATA_SYNC SecurityException fallback, ACTION_REROUTE/invalid ACTION_START foreground promotion, stopService(), non-zombie ACTION_SET_MUTED), added exported=false FocusModeRerouteTrampolineActivity + BAL-safe PendingIntent.getActivity + ic_car_notification + evcs_focus_alert_channel, updated EvPlusCarSession stopService(), guarded StationDetailCarScreen FLAG_PRIMARY for API 4+, updated CarStationFormatter UNIT_METERS/UNIT_KILOMETERS_P1, filtered (0.0, 0.0) markers & added addOnCanceledListener in MainCarScreen, refactored FocusVoiceAlert to immutable data class with (targetStationId, recommendedStationId) one-shot deduplication & reset on updateTargetStation(), and hardened FocusModeTtsManager under ttsLock.",
+      "timestamp": "2026-12-14T16:56:00+07:00",
+      "type": "implementation",
+      "description": "Completed Phase 04: Integrated SettingsCategory.ROUTING into SettingsScreen (Portrait & Landscape), added SettingsDefaultsHelper.resetToDefaults routing reset, wired MainActivity AppTab.SETTINGS DI & probeOriginProvider, added fallbackOrderChanged + clearRoutingCache() in NearbyViewModel and drop(1).distinctUntilChanged() observer in FavoritesViewModel, created SettingsRoutingIntegrationAndResetTest, updated Settings/performance tests, and verified full :app:testDebugUnitTest and :app:lintRelease.",
       "files": [
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeForegroundService.kt",
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeRerouteTrampolineActivity.kt",
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeNotificationHelper.kt",
-        "app/src/main/AndroidManifest.xml",
-        "app/src/main/java/com/evcs/favorites/car/EvPlusCarSession.kt",
-        "app/src/main/java/com/evcs/favorites/car/StationDetailCarScreen.kt",
-        "app/src/main/java/com/evcs/favorites/car/CarStationFormatter.kt",
-        "app/src/main/java/com/evcs/favorites/car/MainCarScreen.kt",
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeVoiceAlertPolicy.kt",
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeTelemetryEngine.kt",
-        "app/src/main/java/com/evcs/favorites/focus/FocusModeTtsManager.kt",
-        "app/src/test/java/com/evcs/favorites/focus/Android14FgsCarAndTtsComplianceTest.kt"
+        "app/src/main/java/com/evcs/favorites/ui/components/SettingsComponents.kt",
+        "app/src/main/java/com/evcs/favorites/ui/screens/SettingsScreen.kt",
+        "app/src/main/java/com/evcs/favorites/MainActivity.kt",
+        "app/src/main/java/com/evcs/favorites/ui/viewmodel/NearbyViewModel.kt",
+        "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
+        "app/src/test/java/com/evcs/favorites/ui/screens/SettingsRoutingIntegrationAndResetTest.kt"
+      ]
+    },
+    {
+      "timestamp": "2026-12-14T16:43:30+07:00",
+      "type": "implementation",
+      "description": "Completed Phase 03: Added 6 custom AppIcons vectors (Route, KeyboardArrowUp, KeyboardArrowDown, Visibility, VisibilityOff, Speed), created RoutingStatusDisplayHelper, RoutingLiveStatusCard, RoutingModeAndFallbackCard, and RoutingAdvancedConfigCard in RoutingSettingsComponents.kt, and verified 5/5 tests in RoutingSettingsComponentsContractTest.",
+      "files": [
+        "app/src/main/java/com/evcs/favorites/ui/theme/AppIcons.kt",
+        "app/src/main/java/com/evcs/favorites/ui/components/RoutingSettingsComponents.kt",
+        "app/src/test/java/com/evcs/favorites/ui/components/RoutingSettingsComponentsContractTest.kt"
+      ]
+    },
+    {
+      "timestamp": "2026-12-14T16:40:00+07:00",
+      "type": "implementation",
+      "description": "Completed Phase 02: Created @Immutable RoutingLiveStatus/RoutingEngineAttempt/RoutingProbeResult, upgraded MultiTierRoutingCoordinator with dynamic fallbackOrder cascade, liveStatus StateFlow, settings-aware 50m/60s cache, and probeRoutingChain(...), and updated legacy routing coordinator tests.",
+      "files": [
+        "app/src/main/java/com/evcs/favorites/data/routing/RoutingLiveStatus.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
+        "app/src/test/java/com/evcs/favorites/data/routing/RoutingCoordinatorLiveStatusAndProbeTest.kt",
+        "app/src/test/java/com/evcs/favorites/data/routing/MultiTierHereValhallaRoutingIntegrationTest.kt",
+        "app/src/test/java/com/evcs/favorites/MultiTierRoutingCoordinatorTest.kt"
+      ]
+    },
+    {
+      "timestamp": "2026-12-14T16:36:00+07:00",
+      "type": "implementation",
+      "description": "Completed Phase 01: Added @Immutable RoutingSettings.fallbackOrder (default HERE -> VALHALLA -> OSRM -> GOOGLE), normalizeFallbackOrder, moveEngine, validateCustomOsrmUrl, RoutingEngineMetadata, and KEY_FALLBACK_ORDER persistence/mutators/resetToDefaults in RoutingPreferencesManager.",
+      "files": [
+        "app/src/main/java/com/evcs/favorites/data/routing/RoutingModels.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/RoutingPreferencesManager.kt",
+        "app/src/test/java/com/evcs/favorites/data/routing/RoutingFallbackOrderPersistenceTest.kt"
       ]
     }
   ],
   "errors_encountered": [],
   "decisions_made": [
     {
-      "decision": "Keep FocusVoiceAlert as an immutable data class with companion constants and FocusVoiceAlertType enum",
-      "reason": "Eliminates global mutable customText race conditions while preserving FocusVoiceAlert.STATION_FULL/ALTERNATIVE_FOUND/PROXIMITY_REMINDER call sites"
+      "decision": "Use explicit 48dp-56dp Up/Down buttons instead of Drag-and-Drop for routing engine priority reordering",
+      "reason": "Complies with Android Automotive OS & WCAG 2.5.7 safety guidelines, prevents vibration slips, and requires zero external DnD dependencies"
     },
     {
-      "decision": "Guard AudioAttributes.Builder() in FocusModeTtsManager.initAudioFocusRequest() with SDK_INT >= LOLLIPOP and try/catch",
-      "reason": "Prevents NPE in JVM unit tests where isReturnDefaultValues=true causes Builder.setUsage() to return null when SDK_INT == 0"
+      "decision": "Default routing fallback order set to HERE -> VALHALLA -> OSRM -> GOOGLE -> HAVERSINE (offline terminal)",
+      "reason": "User-confirmed default prioritizing HERE Matrix v8 and free OSM engines before optional Google BYOK"
+    },
+    {
+      "decision": "Include Live Status Card with on-demand Connection Probe and collapsible Advanced Config (Google BYOK key + Custom OSRM URL) in SettingsCategory.ROUTING",
+      "reason": "Provides transparent routing diagnostics and progressive disclosure in both Portrait and Carlinkit Landscape layouts"
+    },
+    {
+      "decision": "Avoid double routing recalculation by letting ViewModel RoutingPreferencesManager.settings collectors drive recalculation when MainActivity saves settings",
+      "reason": "Prevents duplicate network dispatches while keeping SettingsScreen instant auto-save and cache invalidation reactive"
     }
   ]
 }

@@ -211,7 +211,13 @@ class MultiTierHereValhallaRoutingIntegrationTest {
         val settings = RoutingSettings(
             googleApiKey = "AIzaSyByokKey123",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA,
+                RoutingEngineType.OSRM
+            )
         )
 
         val result = coordinator.calculateRoutes(originLat, originLng, listOf(destStation), settings)
@@ -358,7 +364,13 @@ class MultiTierHereValhallaRoutingIntegrationTest {
             listOf(destStation),
             RoutingSettings(
                 preferredEngine = RoutingEngineMode.AUTO,
-                customOsrmServerUrl = customOsrmUrl
+                customOsrmServerUrl = customOsrmUrl,
+                fallbackOrder = listOf(
+                    RoutingEngineType.OSRM,
+                    RoutingEngineType.HERE,
+                    RoutingEngineType.VALHALLA,
+                    RoutingEngineType.GOOGLE
+                )
             ),
             forceRefresh = true
         )

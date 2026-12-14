@@ -125,7 +125,13 @@ class MultiTierRoutingCoordinatorTest {
         val settings = RoutingSettings(
             googleApiKey = "valid_google_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, sampleDestinations, settings)
@@ -164,7 +170,13 @@ class MultiTierRoutingCoordinatorTest {
         val settings = RoutingSettings(
             googleApiKey = "restricted_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, sampleDestinations, settings)
@@ -231,7 +243,13 @@ class MultiTierRoutingCoordinatorTest {
         val settings = RoutingSettings(
             googleApiKey = "bad_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = true
+            autoFallbackEnabled = true,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, sampleDestinations, settings)
@@ -285,7 +303,13 @@ class MultiTierRoutingCoordinatorTest {
         val settings = RoutingSettings(
             googleApiKey = "quota_key",
             preferredEngine = RoutingEngineMode.AUTO,
-            autoFallbackEnabled = false // Fallback disabled
+            autoFallbackEnabled = false, // Fallback disabled
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, sampleDestinations, settings)
@@ -501,7 +525,13 @@ class MultiTierRoutingCoordinatorTest {
 
         val settings = RoutingSettings(
             googleApiKey = "valid_key",
-            preferredEngine = RoutingEngineMode.AUTO
+            preferredEngine = RoutingEngineMode.AUTO,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, destinations = mixedDestinations, settings = settings)
@@ -527,7 +557,13 @@ class MultiTierRoutingCoordinatorTest {
 
         val settings = RoutingSettings(
             googleApiKey = "valid_key",
-            preferredEngine = RoutingEngineMode.AUTO
+            preferredEngine = RoutingEngineMode.AUTO,
+            fallbackOrder = listOf(
+                RoutingEngineType.GOOGLE,
+                RoutingEngineType.OSRM,
+                RoutingEngineType.HERE,
+                RoutingEngineType.VALHALLA
+            )
         )
 
         val results = coordinator.calculateRoutes(sampleOriginLat, sampleOriginLng, allInvalidDestinations, settings)

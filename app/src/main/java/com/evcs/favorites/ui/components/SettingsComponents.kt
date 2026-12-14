@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.evcs.favorites.data.preferences.FocusModePreferences
 import com.evcs.favorites.data.preferences.OrientationPreferences
 import com.evcs.favorites.data.preferences.StartupOrientation
+import com.evcs.favorites.data.routing.RoutingPreferencesManager
 import com.evcs.favorites.domain.model.CustomFilterConfig
 import com.evcs.favorites.domain.model.CustomFilterMode
 import com.evcs.favorites.domain.model.QuickChipOption
@@ -146,11 +147,15 @@ object SettingsDefaultsHelper {
         orientationPrefs: OrientationPreferences?,
         focusPrefs: FocusModePreferences?,
         onSaveCustomFilter: ((CustomFilterConfig) -> Unit)?,
-        onAutoSaveTriggered: (() -> Unit)? = null
+        onAutoSaveTriggered: (() -> Unit)? = null,
+        routingPrefs: RoutingPreferencesManager? = null,
+        onResetRouting: (() -> Unit)? = null
     ) {
         orientationPrefs?.setStartupOrientation(DEFAULT_ORIENTATION)
         focusPrefs?.setVoiceAlertEnabled(DEFAULT_VOICE_ALERT_ENABLED)
         onSaveCustomFilter?.invoke(DEFAULT_CUSTOM_FILTER)
+        routingPrefs?.resetToDefaults()
+        onResetRouting?.invoke()
         onAutoSaveTriggered?.invoke()
     }
 }
@@ -194,7 +199,8 @@ fun ResetDefaultsConfirmationDialog(
                 text = "Tất cả cài đặt sẽ được đưa về giá trị gốc:\n" +
                         "• Hướng màn hình: Tự xoay theo hệ thống (SYSTEM)\n" +
                         "• Cảnh báo bằng giọng nói: Bật (Voice Alerts ON)\n" +
-                        "• Bộ lọc công suất: Tất cả các trạm (ALL)",
+                        "• Bộ lọc công suất: Tất cả các trạm (ALL)\n" +
+                        "• Tính quãng đường: Tự động (HERE → Valhalla → OSRM → Google)",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

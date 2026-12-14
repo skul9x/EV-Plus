@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +59,12 @@ import androidx.compose.ui.unit.dp
 import com.evcs.favorites.data.preferences.FocusModePreferences
 import com.evcs.favorites.data.preferences.OrientationPreferences
 import com.evcs.favorites.data.preferences.StartupOrientation
+import com.evcs.favorites.data.routing.MultiTierRoutingCoordinator
+import com.evcs.favorites.data.routing.RoutingEngineMode
+import com.evcs.favorites.data.routing.RoutingEngineType
+import com.evcs.favorites.data.routing.RoutingLiveStatus
+import com.evcs.favorites.data.routing.RoutingPreferencesManager
+import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.domain.model.CustomFilterConfig
 import com.evcs.favorites.domain.model.QuickChipOption
 import com.evcs.favorites.focus.FocusModeForegroundService
@@ -67,6 +75,9 @@ import com.evcs.favorites.ui.components.CustomFilterFormState
 import com.evcs.favorites.ui.components.CustomFilterSettingsCard
 import com.evcs.favorites.ui.components.FocusModeVoiceAlertCard
 import com.evcs.favorites.ui.components.ResetDefaultsConfirmationDialog
+import com.evcs.favorites.ui.components.RoutingAdvancedConfigCard
+import com.evcs.favorites.ui.components.RoutingLiveStatusCard
+import com.evcs.favorites.ui.components.RoutingModeAndFallbackCard
 import com.evcs.favorites.ui.components.SettingsAutoSaveBadge
 import com.evcs.favorites.ui.components.SettingsDefaultsHelper
 import com.evcs.favorites.ui.components.StartupOrientationCard
@@ -75,6 +86,9 @@ import com.evcs.favorites.ui.theme.AppIcons
 import com.evcs.favorites.ui.theme.EmeraldContainerDark
 import com.evcs.favorites.ui.theme.EmeraldPrimary
 import com.evcs.favorites.util.OrientationHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Layout specifications and automotive dimensions for SettingsScreen.
@@ -96,6 +110,7 @@ enum class SettingsCategory(
     DISPLAY("DISPLAY", "Hiển thị & Xe", "Hướng màn hình & giao diện", AppIcons.ScreenRotation),
     VOICE("VOICE", "Giọng nói & Lái xe", "Cảnh báo chỉ đường & âm thanh", AppIcons.VolumeUp),
     FILTER("FILTER", "Bộ lọc công suất", "Công suất sạc trạm (kW)", AppIcons.Tune),
+    ROUTING("ROUTING", "Quãng đường & Dẫn đường", "Nguồn định tuyến & thứ tự dự phòng", AppIcons.Route),
     ABOUT("ABOUT", "Thông tin ứng dụng", "Phiên bản, tác giả & bản quyền", Icons.Default.Info)
 }
 
@@ -111,6 +126,11 @@ fun SettingsScreen(
     focusModePreferences: FocusModePreferences? = null,
     customFilterConfig: CustomFilterConfig? = null,
     onSaveCustomFilter: ((CustomFilterConfig) -> Unit)? = null,
+    routingPreferencesManager: RoutingPreferencesManager? = null,
+    routingCoordinator: MultiTierRoutingCoordinator? = null,
+    onRoutingSettingsChanged: ((RoutingSettings) -> Unit)? = null,
+    onValidateGoogleApiKey: (suspend (String) -> Result<Boolean>)? = null,
+    probeOriginProvider: (() -> Pair<Double, Double>?)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -123,9 +143,26 @@ fun SettingsScreen(
     val focusPrefs = remember(focusModePreferences, context) {
         focusModePreferences ?: FocusModePreferences.create(context)
     }
+    val effectiveRoutingPrefs = remember(routingPreferencesManager, context) {
+        routingPreferencesManager ?: RoutingPreferencesManager.create(context)
+    }
 
     val currentOrientation by orientationPrefs.startupOrientationFlow.collectAsState()
     val voiceAlertEnabled by focusPrefs.voiceAlertEnabledFlow.collectAsState()
+    val routingSettings by effectiveRoutingPrefs.settings.collectAsStateWithLifecycle()
+
+    val fallbackLiveStatusFlow = remember { MutableStateFlow<RoutingLiveStatus>(RoutingLiveStatus.Idle) }
+    val routingLiveStatus by (routingCoordinator?.liveStatus ?: fallbackLiveStatusFlow)
+        .collectAsStateWithLifecycle()
+
+    var isProbing by remember { mutableStateOf(false) }
+    var probeJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            probeJob?.cancel()
+        }
+    }
 
     val customFilterState = rememberCustomFilterFormState(customFilterConfig)
 
@@ -136,12 +173,43 @@ fun SettingsScreen(
         autoSaveFeedbackState.trigger(scope)
     }
 
+    val applyRoutingUpdate: (RoutingSettings) -> Unit = { updated ->
+        if (onRoutingSettingsChanged != null) {
+            onRoutingSettingsChanged(updated)
+        } else {
+            effectiveRoutingPrefs.saveSettings(updated)
+            routingCoordinator?.clearRoutingCache()
+        }
+        onAutoSave()
+    }
+
+    val triggerProbe: () -> Unit = {
+        if (!isProbing && routingCoordinator != null) {
+            probeJob?.cancel()
+            probeJob = scope.launch {
+                isProbing = true
+                try {
+                    val coords = probeOriginProvider?.invoke()
+                    routingCoordinator.probeRoutingChain(
+                        settings = routingSettings,
+                        originLat = coords?.first,
+                        originLng = coords?.second
+                    )
+                } finally {
+                    isProbing = false
+                }
+            }
+        }
+    }
+
     val handleResetToDefaults: () -> Unit = {
         SettingsDefaultsHelper.resetToDefaults(
             orientationPrefs = orientationPrefs,
             focusPrefs = focusPrefs,
             onSaveCustomFilter = onSaveCustomFilter,
-            onAutoSaveTriggered = onAutoSave
+            onAutoSaveTriggered = onAutoSave,
+            routingPrefs = effectiveRoutingPrefs,
+            onResetRouting = { routingCoordinator?.clearRoutingCache() }
         )
         (context as? Activity)?.requestedOrientation =
             OrientationHelper.toActivityInfoOrientation(SettingsDefaultsHelper.DEFAULT_ORIENTATION)
@@ -169,6 +237,31 @@ fun SettingsScreen(
                 onSaveCustomFilter = onSaveCustomFilter,
                 onResetClick = { showResetConfirmation = true },
                 onAutoSave = onAutoSave,
+                routingSettings = routingSettings,
+                routingLiveStatus = routingLiveStatus,
+                isProbing = isProbing,
+                onSelectRoutingMode = { mode ->
+                    applyRoutingUpdate(routingSettings.copy(preferredEngine = mode))
+                },
+                onMoveRoutingEngine = { engine, delta ->
+                    val reordered = RoutingSettings.moveEngine(routingSettings.fallbackOrder, engine, delta)
+                    if (reordered != routingSettings.fallbackOrder) {
+                        applyRoutingUpdate(routingSettings.copy(fallbackOrder = reordered))
+                    }
+                },
+                onAutoFallbackChanged = { enabled ->
+                    applyRoutingUpdate(routingSettings.copy(autoFallbackEnabled = enabled))
+                },
+                onSaveGoogleApiKey = { key ->
+                    applyRoutingUpdate(routingSettings.copy(googleApiKey = key.trim()))
+                },
+                onValidateGoogleApiKey = onValidateGoogleApiKey ?: { key ->
+                    effectiveRoutingPrefs.validateGoogleApiKey(key)
+                },
+                onSaveCustomOsrmUrl = { url ->
+                    applyRoutingUpdate(routingSettings.copy(customOsrmServerUrl = url?.trim()?.takeIf { it.isNotEmpty() }))
+                },
+                onProbeClick = triggerProbe,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -188,6 +281,31 @@ fun SettingsScreen(
                 onSaveCustomFilter = onSaveCustomFilter,
                 onResetClick = { showResetConfirmation = true },
                 onAutoSave = onAutoSave,
+                routingSettings = routingSettings,
+                routingLiveStatus = routingLiveStatus,
+                isProbing = isProbing,
+                onSelectRoutingMode = { mode ->
+                    applyRoutingUpdate(routingSettings.copy(preferredEngine = mode))
+                },
+                onMoveRoutingEngine = { engine, delta ->
+                    val reordered = RoutingSettings.moveEngine(routingSettings.fallbackOrder, engine, delta)
+                    if (reordered != routingSettings.fallbackOrder) {
+                        applyRoutingUpdate(routingSettings.copy(fallbackOrder = reordered))
+                    }
+                },
+                onAutoFallbackChanged = { enabled ->
+                    applyRoutingUpdate(routingSettings.copy(autoFallbackEnabled = enabled))
+                },
+                onSaveGoogleApiKey = { key ->
+                    applyRoutingUpdate(routingSettings.copy(googleApiKey = key.trim()))
+                },
+                onValidateGoogleApiKey = onValidateGoogleApiKey ?: { key ->
+                    effectiveRoutingPrefs.validateGoogleApiKey(key)
+                },
+                onSaveCustomOsrmUrl = { url ->
+                    applyRoutingUpdate(routingSettings.copy(customOsrmServerUrl = url?.trim()?.takeIf { it.isNotEmpty() }))
+                },
+                onProbeClick = triggerProbe,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -231,6 +349,16 @@ fun SettingsScreenPortrait(
     onSaveCustomFilter: ((CustomFilterConfig) -> Unit)?,
     onResetClick: () -> Unit,
     onAutoSave: () -> Unit,
+    routingSettings: RoutingSettings = RoutingSettings(),
+    routingLiveStatus: RoutingLiveStatus = RoutingLiveStatus.Idle,
+    isProbing: Boolean = false,
+    onSelectRoutingMode: (RoutingEngineMode) -> Unit = {},
+    onMoveRoutingEngine: (RoutingEngineType, Int) -> Unit = { _, _ -> },
+    onAutoFallbackChanged: (Boolean) -> Unit = {},
+    onSaveGoogleApiKey: (String) -> Unit = {},
+    onValidateGoogleApiKey: (suspend (String) -> Result<Boolean>)? = null,
+    onSaveCustomOsrmUrl: (String?) -> Unit = {},
+    onProbeClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -296,7 +424,26 @@ fun SettingsScreenPortrait(
                 onAutoSave = onAutoSave
             )
 
-            // 4. Commercial Branding, Version & Copyright
+            // 4. Routing & Navigation
+            RoutingLiveStatusCard(
+                liveStatus = routingLiveStatus,
+                isProbing = isProbing,
+                onProbeClick = onProbeClick
+            )
+            RoutingModeAndFallbackCard(
+                settings = routingSettings,
+                onSelectMode = onSelectRoutingMode,
+                onMoveEngine = onMoveRoutingEngine,
+                onAutoFallbackChanged = onAutoFallbackChanged
+            )
+            RoutingAdvancedConfigCard(
+                settings = routingSettings,
+                onSaveGoogleApiKey = onSaveGoogleApiKey,
+                onValidateGoogleApiKey = onValidateGoogleApiKey,
+                onSaveCustomOsrmUrl = onSaveCustomOsrmUrl
+            )
+
+            // 5. Commercial Branding, Version & Copyright
             AboutAppCard()
 
             // Persistent Copyright 2026 Footer
@@ -322,6 +469,16 @@ fun SettingsScreenLandscape(
     onSaveCustomFilter: ((CustomFilterConfig) -> Unit)?,
     onResetClick: () -> Unit,
     onAutoSave: () -> Unit,
+    routingSettings: RoutingSettings = RoutingSettings(),
+    routingLiveStatus: RoutingLiveStatus = RoutingLiveStatus.Idle,
+    isProbing: Boolean = false,
+    onSelectRoutingMode: (RoutingEngineMode) -> Unit = {},
+    onMoveRoutingEngine: (RoutingEngineType, Int) -> Unit = { _, _ -> },
+    onAutoFallbackChanged: (Boolean) -> Unit = {},
+    onSaveGoogleApiKey: (String) -> Unit = {},
+    onValidateGoogleApiKey: (suspend (String) -> Result<Boolean>)? = null,
+    onSaveCustomOsrmUrl: (String?) -> Unit = {},
+    onProbeClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -460,6 +617,27 @@ fun SettingsScreenLandscape(
                             isLandscape = true,
                             showQuickChips = false,
                             onAutoSave = onAutoSave
+                        )
+                    }
+                    SettingsCategory.ROUTING -> {
+                        RoutingLiveStatusCard(
+                            liveStatus = routingLiveStatus,
+                            isProbing = isProbing,
+                            onProbeClick = onProbeClick
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        RoutingModeAndFallbackCard(
+                            settings = routingSettings,
+                            onSelectMode = onSelectRoutingMode,
+                            onMoveEngine = onMoveRoutingEngine,
+                            onAutoFallbackChanged = onAutoFallbackChanged
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        RoutingAdvancedConfigCard(
+                            settings = routingSettings,
+                            onSaveGoogleApiKey = onSaveGoogleApiKey,
+                            onValidateGoogleApiKey = onValidateGoogleApiKey,
+                            onSaveCustomOsrmUrl = onSaveCustomOsrmUrl
                         )
                     }
                     SettingsCategory.ABOUT -> {

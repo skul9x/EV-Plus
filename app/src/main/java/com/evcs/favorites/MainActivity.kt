@@ -64,6 +64,7 @@ import com.evcs.favorites.data.preferences.NearbyFilterPreferences
 import com.evcs.favorites.data.preferences.OrientationPreferences
 import com.evcs.favorites.data.preferences.SmartFilterPreferences
 import com.evcs.favorites.data.repository.EvcsRepository
+import com.evcs.favorites.data.routing.MultiTierRoutingCoordinator
 import com.evcs.favorites.data.routing.RoutingPreferencesManager
 import com.evcs.favorites.domain.location.LocationService
 import com.evcs.favorites.util.OrientationHelper
@@ -171,7 +172,8 @@ class MainActivity : ComponentActivity() {
                         locationService = locationService,
                         orientationPreferences = orientationPreferences,
                         focusModePreferences = focusModePreferences,
-                        routingPreferencesManager = routingPreferencesManager
+                        routingPreferencesManager = routingPreferencesManager,
+                        routingCoordinator = appContainer.multiTierRoutingCoordinator
                     )
                 }
             }
@@ -213,6 +215,7 @@ fun FavoritesApp(
     orientationPreferences: OrientationPreferences? = null,
     focusModePreferences: FocusModePreferences? = null,
     routingPreferencesManager: RoutingPreferencesManager? = null,
+    routingCoordinator: MultiTierRoutingCoordinator? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -221,6 +224,9 @@ fun FavoritesApp(
     }
     val effectiveFocusPrefs = remember(focusModePreferences, context) {
         focusModePreferences ?: FocusModePreferences.create(context)
+    }
+    val effectiveRoutingPrefs = remember(routingPreferencesManager, context) {
+        routingPreferencesManager ?: RoutingPreferencesManager.create(context)
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
@@ -408,6 +414,23 @@ fun FavoritesApp(
                                     customFilterConfig = nearbyUiState?.savedCustomConfig,
                                     onSaveCustomFilter = { config ->
                                         nearbyViewModel?.saveAndApplyCustomFilter(config)
+                                    },
+                                    routingPreferencesManager = effectiveRoutingPrefs,
+                                    routingCoordinator = routingCoordinator,
+                                    onRoutingSettingsChanged = { updated ->
+                                        effectiveRoutingPrefs.saveSettings(updated)
+                                        routingCoordinator?.clearRoutingCache()
+                                    },
+                                    onValidateGoogleApiKey = { key ->
+                                        effectiveRoutingPrefs.validateGoogleApiKey(key)
+                                    },
+                                    probeOriginProvider = {
+                                        val nearbyState = nearbyUiState
+                                        if (nearbyState?.userLatitude != null && nearbyState.userLongitude != null) {
+                                            nearbyState.userLatitude to nearbyState.userLongitude
+                                        } else {
+                                            locationService?.latestCoordinates
+                                        }
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
