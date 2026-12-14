@@ -55,10 +55,12 @@ class HereOAuthManager(
     private val accessKeySecret: String = DEFAULT_ACCESS_KEY_SECRET,
     private val tokenUrl: String = DEFAULT_TOKEN_URL,
     private val client: OkHttpClient = defaultClient(),
-    private val timeProvider: () -> Long = { System.currentTimeMillis() }
+    private val timeProvider: () -> Long = { System.currentTimeMillis() },
+    private val authFailureCooldownMs: Long = DEFAULT_AUTH_FAILURE_COOLDOWN_MS
 ) {
     companion object {
         const val DEFAULT_TOKEN_URL = "https://account.api.here.com/oauth2/token"
+        const val DEFAULT_AUTH_FAILURE_COOLDOWN_MS = 300_000L
         val DEFAULT_ACCESS_KEY_ID: String
             get() = BuildConfig.HERE_OAUTH_KEY_ID
         val DEFAULT_ACCESS_KEY_SECRET: String
@@ -164,11 +166,20 @@ class HereOAuthManager(
         }
     }
 
+    private class OAuthRejectedException(
+        val statusCode: Int,
+        message: String
+    ) : IOException(message)
+
     private val mutex = Mutex()
     private var cachedToken: HereCachedToken? = null
+    private var authFailureCooldownUntilMs: Long = 0L
+    private var lastAuthFailureMessage: String? = null
 
     var networkRequestCount: Int = 0
         private set
+
+    fun hasCredentials(): Boolean = accessKeyId.isNotBlank() && accessKeySecret.isNotBlank()
 
     /**
      * Inspects in-memory token cache for testing.
@@ -189,10 +200,17 @@ class HereOAuthManager(
      * Thread-safe with coroutine mutex to eliminate duplicate concurrent network calls.
      */
     suspend fun getAccessToken(forceRefresh: Boolean = false): Result<String> = mutex.withLock {
-        if (accessKeyId.isBlank() || accessKeySecret.isBlank()) {
+        if (!hasCredentials()) {
             return Result.failure(IllegalStateException("HERE OAuth credentials not configured"))
         }
         val now = timeProvider()
+        if (!forceRefresh && now < authFailureCooldownUntilMs) {
+            return Result.failure(
+                IllegalStateException(
+                    lastAuthFailureMessage ?: "HERE OAuth credentials rejected (cooldown active)"
+                )
+            )
+        }
         val current = cachedToken
         if (!forceRefresh && current != null && current.isFresh(now, bufferMinutes = 10L)) {
             return Result.success(current.accessToken)
@@ -201,10 +219,17 @@ class HereOAuthManager(
         val fetchResult = executeTokenRequest(now)
         if (fetchResult.isSuccess) {
             val token = fetchResult.getOrThrow()
+            authFailureCooldownUntilMs = 0L
+            lastAuthFailureMessage = null
             cachedToken = token
             Result.success(token.accessToken)
         } else {
-            Result.failure(fetchResult.exceptionOrNull()!!)
+            val err = fetchResult.exceptionOrNull()!!
+            if (err is OAuthRejectedException && authFailureCooldownMs > 0L) {
+                authFailureCooldownUntilMs = now + authFailureCooldownMs
+                lastAuthFailureMessage = err.message
+            }
+            Result.failure(err)
         }
     }
 
@@ -252,9 +277,13 @@ class HereOAuthManager(
                 val bodyString = response.body?.string().orEmpty()
 
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IOException("HERE OAuth token request failed with HTTP ${response.code}: $bodyString")
-                    )
+                    val message = "HERE OAuth token request failed with HTTP ${response.code}: $bodyString"
+                    val exception = if (response.code == 401 || response.code == 403) {
+                        OAuthRejectedException(response.code, message)
+                    } else {
+                        IOException(message)
+                    }
+                    return@withContext Result.failure(exception)
                 }
 
                 val tokenResponse = json.decodeFromString<HereTokenResponse>(bodyString)

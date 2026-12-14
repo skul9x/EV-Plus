@@ -1,27 +1,37 @@
 {
-  "updated_at": "2026-12-14T16:56:00+07:00",
+  "updated_at": "2026-12-14T18:31:00+07:00",
   "working_on": {
-    "feature": "Routing Settings, Custom Fallback Priority Order & Live Routing Status",
-    "task": "Completed Phase 04 (final phase): SettingsScreen Integration, DI Wiring & Cache Invalidation",
+    "feature": "HERE Auth & Routing Fallback Resilience",
+    "task": "Diagnosed HERE Matrix 401 No credentials found, hardened OAuth negative caching, fail-fast credentials, per-engine AUTO circuit breaker, OSRM_ONLY fallback, cancelled response closing, and CI secret warnings",
     "status": "completed",
     "files": [
-      "app/src/main/java/com/evcs/favorites/ui/components/SettingsComponents.kt",
-      "app/src/main/java/com/evcs/favorites/ui/screens/SettingsScreen.kt",
-      "app/src/main/java/com/evcs/favorites/MainActivity.kt",
-      "app/src/main/java/com/evcs/favorites/ui/viewmodel/NearbyViewModel.kt",
-      "app/src/main/java/com/evcs/favorites/ui/viewmodel/FavoritesViewModel.kt",
-      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsRoutingIntegrationAndResetTest.kt",
-      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsScreenAdaptiveLayoutTest.kt",
-      "app/src/test/java/com/evcs/favorites/ui/screens/SettingsScreenComponentsAndAutoSaveTest.kt",
-      "app/src/test/java/com/evcs/favorites/performance/NetworkRoutingAndCoalescingOptimizationTest.kt",
-      "plans/261214-1623-routing-settings-and-live-status/phase-04-settings-screen-integration-di-wiring-and-cache-invalidation.md",
-      "plans/261214-1623-routing-settings-and-live-status/plan.md"
+      "app/src/main/java/com/evcs/favorites/data/network/here/HereOAuthManager.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/HereMatrixRoutingClient.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/OsrmRoutingClient.kt",
+      "app/src/main/java/com/evcs/favorites/data/routing/GoogleRoutesClient.kt",
+      ".github/workflows/android.yml",
+      "app/src/test/java/com/evcs/favorites/data/routing/HereAuthAndRoutingFallbackResilienceTest.kt"
     ],
     "blockers": [],
-    "notes": "All 4 phases of Routing Settings, Custom Fallback Priority Order & Live Routing Status are complete. Full :app:testDebugUnitTest and :app:lintRelease passed with 0 failures."
+    "notes": "Verified full :app:testDebugUnitTest (1157 tests: 1156 passed, 0 failed, 1 @Ignore) and :app:lintRelease passed."
   },
   "pending_tasks": [],
   "recent_changes": [
+    {
+      "timestamp": "2026-12-14T18:31:00+07:00",
+      "type": "bugfix",
+      "description": "Hardened HERE Matrix v8 & MultiTierRoutingCoordinator fallback flow: added OAuth 401/403 5-min negative caching, fail-fast hasCredentials() guards (SKIPPED_NO_KEY), bounded OAuth timeout, per-engine AUTO circuit breaker, OSRM_ONLY custom->public fallback, cancelled OkHttp response closing, CI missing-secret ::warning:: checks, and 4 MockWebServer resilience tests.",
+      "files": [
+        "app/src/main/java/com/evcs/favorites/data/network/here/HereOAuthManager.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/HereMatrixRoutingClient.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/MultiTierRoutingCoordinator.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/OsrmRoutingClient.kt",
+        "app/src/main/java/com/evcs/favorites/data/routing/GoogleRoutesClient.kt",
+        ".github/workflows/android.yml",
+        "app/src/test/java/com/evcs/favorites/data/routing/HereAuthAndRoutingFallbackResilienceTest.kt"
+      ]
+    },
     {
       "timestamp": "2026-12-14T16:56:00+07:00",
       "type": "implementation",
@@ -68,7 +78,14 @@
       ]
     }
   ],
-  "errors_encountered": [],
+  "errors_encountered": [
+    {
+      "error": "HERE Matrix v8 HTTP 401 {\"error\":\"Unauthorized\",\"error_description\":\"No credentials found\"} and OAuth 401300 Invalid client credentials",
+      "solution": "Identified empty BuildConfig HERE secrets in GitHub Release v1.28 APK (added CI ::warning:: checks in .github/workflows/android.yml), added fail-fast hasCredentials() guards in HereOAuthManager/HereMatrixRoutingClient/MultiTierRoutingCoordinator (SKIPPED_NO_KEY), added 5-min OAuth 401/403 negative caching, bounded OAuth timeout, per-engine AUTO circuit breaker, OSRM_ONLY custom->public fallback, and cancelled OkHttp response closing.",
+      "resolved": true,
+      "file": "app/src/main/java/com/evcs/favorites/data/routing/HereMatrixRoutingClient.kt"
+    }
+  ],
   "decisions_made": [
     {
       "decision": "Use explicit 48dp-56dp Up/Down buttons instead of Drag-and-Drop for routing engine priority reordering",

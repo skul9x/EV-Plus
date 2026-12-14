@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Call
@@ -58,6 +59,11 @@ open class HereMatrixRoutingClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /**
+     * Returns true if either an API key or OAuth credentials are configured.
+     */
+    open fun hasCredentials(): Boolean = apiKey.isNotBlank() || (oauthManager?.hasCredentials() == true)
+
+    /**
      * Computes a 1-to-N driving distance & duration matrix from origin to [destinations]
      * using HERE Matrix Routing API v8.
      */
@@ -69,6 +75,15 @@ open class HereMatrixRoutingClient(
     ): Result<Map<String, DrivingMetrics>> = withContext(Dispatchers.IO) {
         if (destinations.isEmpty()) {
             return@withContext Result.success(emptyMap())
+        }
+
+        if (!hasCredentials()) {
+            return@withContext Result.failure(
+                RoutingApiException(
+                    statusCode = 401,
+                    message = "Chưa cấu hình HERE API Key hoặc OAuth credentials"
+                )
+            )
         }
 
         val groupedByCoord: Map<Pair<Double, Double>, List<RoutingDestination>> =
@@ -92,7 +107,16 @@ open class HereMatrixRoutingClient(
         }
 
         try {
-            val bearerToken = oauthManager?.getAccessToken()?.getOrNull()?.takeIf { it.isNotBlank() }
+            val bearerToken = if (oauthManager != null && oauthManager.hasCredentials()) {
+                val tokenResult = if (timeoutMs > 0L) {
+                    withTimeoutOrNull(timeoutMs) { oauthManager.getAccessToken() }
+                } else {
+                    oauthManager.getAccessToken()
+                }
+                tokenResult?.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
 
             if (bearerToken != null) {
                 val bearerResult = executeMatrixRequest(
@@ -122,6 +146,12 @@ open class HereMatrixRoutingClient(
             }
 
             val fallbackKey = apiKey.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(
+                    RoutingApiException(
+                        statusCode = 401,
+                        message = "HERE OAuth thất bại và chưa cấu hình HERE API Key dự phòng"
+                    )
+                )
             val keyResult = executeMatrixRequest(
                 client = effectiveClient,
                 jsonBody = jsonBody,

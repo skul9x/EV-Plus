@@ -123,6 +123,16 @@ jobs:
             exit 1
           fi
 
+          if [ -z "$HERE_EXTRACTED_API_KEY" ]; then
+            echo "::warning::GitHub Secret HERE_EXTRACTED_API_KEY is empty — HERE Matrix routing and HERE EV fallback will be unconfigured in Release APK."
+          fi
+          if [ -z "$EVCS_HMAC_SECRET" ]; then
+            echo "::warning::GitHub Secret EVCS_HMAC_SECRET is empty — EVCS signed API calls may fail in Release APK."
+          fi
+          if [ -z "$EVCS_SEARCH_TOKEN" ]; then
+            echo "::warning::GitHub Secret EVCS_SEARCH_TOKEN is empty — EVCS search API calls may fail in Release APK."
+          fi
+
           echo "Building and signing release APK (versionCode=$APP_VERSION_CODE, versionName=$APP_VERSION_NAME)..."
           ./gradlew :app:assembleRelease \
             -PappVersionCode="$APP_VERSION_CODE" \

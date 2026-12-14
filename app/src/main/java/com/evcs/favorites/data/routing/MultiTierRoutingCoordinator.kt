@@ -36,6 +36,9 @@ open class MultiTierRoutingCoordinator(
         const val AUTO_ARBITRATION_TIMEOUT_MS = 5000L
         const val CACHE_TTL_MS = 60_000L
         const val MAX_CACHE_DISPLACEMENT_METERS = 50.0
+        const val CIRCUIT_BREAKER_AUTH_COOLDOWN_MS = 120_000L
+        const val CIRCUIT_BREAKER_TRANSIENT_COOLDOWN_MS = 60_000L
+        const val CIRCUIT_BREAKER_FAILURE_THRESHOLD = 3
 
         const val PROBE_FALLBACK_ORIGIN_LAT = 21.0285
         const val PROBE_FALLBACK_ORIGIN_LNG = 105.8542
@@ -60,6 +63,8 @@ open class MultiTierRoutingCoordinator(
 
     private val cacheLock = Any()
     internal val cachedMetrics = java.util.concurrent.ConcurrentHashMap<String, DrivingMetrics>()
+    private val engineCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<RoutingEngineType, Long>()
+    private val engineConsecutiveFailures = java.util.concurrent.ConcurrentHashMap<RoutingEngineType, Int>()
     var cachedOriginLat: Double? = null
         internal set
     var cachedOriginLng: Double? = null
@@ -88,6 +93,8 @@ open class MultiTierRoutingCoordinator(
             cachedSettings = null
             lastCacheableStatus = null
         }
+        engineCooldownUntilMs.clear()
+        engineConsecutiveFailures.clear()
     }
 
     /**
@@ -169,7 +176,13 @@ open class MultiTierRoutingCoordinator(
             }
 
             _liveStatus.value = RoutingLiveStatus.Calculating(settings.preferredEngine, startedAtMs)
-            val outcome = executeEngineArbitrationWithStatus(originLat, originLng, validDestinations, settings)
+            val outcome = executeEngineArbitrationWithStatus(
+                originLat = originLat,
+                originLng = originLng,
+                destinations = validDestinations,
+                settings = settings,
+                bypassCircuitBreaker = forceRefresh
+            )
             _liveStatus.value = outcome.liveStatus
 
             // 4. Update Cache on Successful Calculations
@@ -231,7 +244,13 @@ open class MultiTierRoutingCoordinator(
         val startNs = nanoTimeProvider()
         _liveStatus.value = RoutingLiveStatus.Calculating(settings.preferredEngine, startedAtMs)
         try {
-            val outcome = executeEngineArbitrationWithStatus(resolvedLat, resolvedLng, listOf(probeDest), settings)
+            val outcome = executeEngineArbitrationWithStatus(
+                originLat = resolvedLat,
+                originLng = resolvedLng,
+                destinations = listOf(probeDest),
+                settings = settings,
+                bypassCircuitBreaker = true
+            )
             _liveStatus.value = outcome.liveStatus
             val totalLatencyMs = elapsedMillis(startNs)
             val attempts = when (val st = outcome.liveStatus) {
@@ -304,7 +323,8 @@ open class MultiTierRoutingCoordinator(
         originLat: Double,
         originLng: Double,
         destinations: List<RoutingDestination>,
-        settings: RoutingSettings
+        settings: RoutingSettings,
+        bypassCircuitBreaker: Boolean = false
     ): RoutingExecutionOutcome {
         return when (settings.preferredEngine) {
             RoutingEngineMode.HAVERSINE_ONLY -> {
@@ -364,7 +384,13 @@ open class MultiTierRoutingCoordinator(
                 )
             }
             RoutingEngineMode.AUTO -> {
-                executeAuto(originLat, originLng, destinations, settings)
+                executeAuto(
+                    originLat = originLat,
+                    originLng = originLng,
+                    destinations = destinations,
+                    settings = settings,
+                    bypassCircuitBreaker = bypassCircuitBreaker
+                )
             }
         }
     }
@@ -447,13 +473,28 @@ open class MultiTierRoutingCoordinator(
         val attempts = mutableListOf<RoutingEngineAttempt>()
         val useCustomOsrm = engine == RoutingEngineType.OSRM && !settings.customOsrmServerUrl.isNullOrBlank()
 
+        val missingCredentialAttempt = when (engine) {
+            RoutingEngineType.HERE -> if (hereClient != null && !hereClient.hasCredentials()) {
+                RoutingEngineAttempt(
+                    engine = engine,
+                    outcome = RoutingAttemptOutcome.SKIPPED_NO_KEY,
+                    detail = "Chưa cấu hình HERE API Key"
+                )
+            } else {
+                null
+            }
+            else -> null
+        }
+
         val unavailableDetail = when (engine) {
             RoutingEngineType.HERE -> if (hereClient == null) "HERE client chưa sẵn sàng" else null
             RoutingEngineType.VALHALLA -> if (valhallaClient == null) "Valhalla client chưa sẵn sàng" else null
             else -> null
         }
 
-        if (unavailableDetail != null) {
+        if (missingCredentialAttempt != null) {
+            attempts.add(missingCredentialAttempt)
+        } else if (unavailableDetail != null) {
             attempts.add(
                 RoutingEngineAttempt(
                     engine = engine,
@@ -487,6 +528,35 @@ open class MultiTierRoutingCoordinator(
                         usedCustomOsrm = result.attempt.usedCustomServer
                     )
                 )
+            }
+
+            if (engine == RoutingEngineType.OSRM && useCustomOsrm && settings.autoFallbackEnabled) {
+                val publicResult = attemptRemoteEngine(
+                    engine = RoutingEngineType.OSRM,
+                    originLat = originLat,
+                    originLng = originLng,
+                    destinations = destinations,
+                    settings = settings,
+                    useCustomOsrm = false
+                )
+                attempts.add(publicResult.attempt)
+                if (publicResult.metrics.isNotEmpty()) {
+                    val totalLatencyMs = elapsedMillis(totalStartNs)
+                    return RoutingExecutionOutcome(
+                        metrics = publicResult.metrics,
+                        liveStatus = RoutingLiveStatus.Active(
+                            mode = mode,
+                            engineUsed = RoutingEngineType.OSRM,
+                            isFallback = true,
+                            primaryExpectedEngine = RoutingEngineType.OSRM,
+                            attempts = attempts.toList(),
+                            latencyMs = totalLatencyMs,
+                            updatedAtMs = timeProvider(),
+                            stationCount = destinations.size,
+                            usedCustomOsrm = false
+                        )
+                    )
+                }
             }
         }
 
@@ -536,14 +606,15 @@ open class MultiTierRoutingCoordinator(
         originLat: Double,
         originLng: Double,
         destinations: List<RoutingDestination>,
-        settings: RoutingSettings
+        settings: RoutingSettings,
+        bypassCircuitBreaker: Boolean = false
     ): RoutingExecutionOutcome {
         val totalStartNs = nanoTimeProvider()
         val normalizedOrder = RoutingSettings.normalizeFallbackOrder(settings.fallbackOrder)
         val primaryExpectedEngine = normalizedOrder.firstOrNull { engine ->
             when (engine) {
                 RoutingEngineType.GOOGLE -> settings.googleApiKey.isNotBlank()
-                RoutingEngineType.HERE -> hereClient != null
+                RoutingEngineType.HERE -> hereClient != null && hereClient.hasCredentials()
                 RoutingEngineType.VALHALLA -> valhallaClient != null
                 RoutingEngineType.OSRM -> true
                 RoutingEngineType.HAVERSINE -> false
@@ -564,6 +635,14 @@ open class MultiTierRoutingCoordinator(
                                 detail = "Chưa cấu hình Google API Key"
                             )
                         )
+                        continue
+                    }
+                    val cbDetail = recordCircuitOpenIfTripped(RoutingEngineType.GOOGLE, bypassCircuitBreaker, attempts)
+                    if (cbDetail != null) {
+                        lastFailureReason = cbDetail
+                        if (!settings.autoFallbackEnabled) {
+                            return buildAutoFailure(attempts, totalStartNs, lastFailureReason)
+                        }
                         continue
                     }
                     val result = attemptRemoteEngine(
@@ -603,6 +682,24 @@ open class MultiTierRoutingCoordinator(
                         )
                         continue
                     }
+                    if (!hereClient.hasCredentials()) {
+                        attempts.add(
+                            RoutingEngineAttempt(
+                                engine = RoutingEngineType.HERE,
+                                outcome = RoutingAttemptOutcome.SKIPPED_NO_KEY,
+                                detail = "Chưa cấu hình HERE API Key"
+                            )
+                        )
+                        continue
+                    }
+                    val cbDetail = recordCircuitOpenIfTripped(RoutingEngineType.HERE, bypassCircuitBreaker, attempts)
+                    if (cbDetail != null) {
+                        lastFailureReason = cbDetail
+                        if (!settings.autoFallbackEnabled) {
+                            return buildAutoFailure(attempts, totalStartNs, lastFailureReason)
+                        }
+                        continue
+                    }
                     val result = attemptRemoteEngine(
                         engine = RoutingEngineType.HERE,
                         originLat = originLat,
@@ -638,6 +735,14 @@ open class MultiTierRoutingCoordinator(
                                 detail = "Valhalla client chưa sẵn sàng"
                             )
                         )
+                        continue
+                    }
+                    val cbDetail = recordCircuitOpenIfTripped(RoutingEngineType.VALHALLA, bypassCircuitBreaker, attempts)
+                    if (cbDetail != null) {
+                        lastFailureReason = cbDetail
+                        if (!settings.autoFallbackEnabled) {
+                            return buildAutoFailure(attempts, totalStartNs, lastFailureReason)
+                        }
                         continue
                     }
                     val result = attemptRemoteEngine(
@@ -696,6 +801,11 @@ open class MultiTierRoutingCoordinator(
                         }
 
                         // Fall back to public OSRM after custom OSRM failure
+                        val cbDetail = recordCircuitOpenIfTripped(RoutingEngineType.OSRM, bypassCircuitBreaker, attempts)
+                        if (cbDetail != null) {
+                            lastFailureReason = cbDetail
+                            continue
+                        }
                         val publicResult = attemptRemoteEngine(
                             engine = RoutingEngineType.OSRM,
                             originLat = originLat,
@@ -719,6 +829,14 @@ open class MultiTierRoutingCoordinator(
                         }
                         lastFailureReason = publicResult.attempt.detail
                     } else {
+                        val cbDetail = recordCircuitOpenIfTripped(RoutingEngineType.OSRM, bypassCircuitBreaker, attempts)
+                        if (cbDetail != null) {
+                            lastFailureReason = cbDetail
+                            if (!settings.autoFallbackEnabled) {
+                                return buildAutoFailure(attempts, totalStartNs, lastFailureReason)
+                            }
+                            continue
+                        }
                         val publicResult = attemptRemoteEngine(
                             engine = RoutingEngineType.OSRM,
                             originLat = originLat,
@@ -868,6 +986,9 @@ open class MultiTierRoutingCoordinator(
         val latencyMs = elapsedMillis(startNs)
         val metrics = result.getOrNull().orEmpty()
         return if (result.isSuccess && metrics.isNotEmpty()) {
+            if (!useCustomOsrm && engine != RoutingEngineType.HAVERSINE) {
+                recordEngineSuccess(engine)
+            }
             EngineAttemptResult(
                 metrics = metrics,
                 attempt = RoutingEngineAttempt(
@@ -878,6 +999,9 @@ open class MultiTierRoutingCoordinator(
                 )
             )
         } else {
+            if (!useCustomOsrm && engine != RoutingEngineType.HAVERSINE) {
+                recordEngineFailure(engine, result.exceptionOrNull())
+            }
             val rawDetail = result.exceptionOrNull()?.message ?: "Không có dữ liệu tuyến đường"
             EngineAttemptResult(
                 metrics = emptyMap(),
@@ -889,6 +1013,53 @@ open class MultiTierRoutingCoordinator(
                     usedCustomServer = useCustomOsrm
                 )
             )
+        }
+    }
+
+    private fun recordCircuitOpenIfTripped(
+        engine: RoutingEngineType,
+        bypassCircuitBreaker: Boolean,
+        attempts: MutableList<RoutingEngineAttempt>
+    ): String? {
+        if (bypassCircuitBreaker || !isCircuitOpen(engine)) return null
+        val detail = "Tạm bỏ qua do lỗi gần đây (circuit breaker)"
+        attempts.add(
+            RoutingEngineAttempt(
+                engine = engine,
+                outcome = RoutingAttemptOutcome.SKIPPED_UNAVAILABLE,
+                detail = detail
+            )
+        )
+        return detail
+    }
+
+    private fun isCircuitOpen(engine: RoutingEngineType): Boolean {
+        val cooldownUntil = engineCooldownUntilMs[engine] ?: return false
+        val now = timeProvider()
+        if (now >= cooldownUntil) {
+            engineCooldownUntilMs.remove(engine, cooldownUntil)
+            engineConsecutiveFailures.remove(engine)
+            return false
+        }
+        return true
+    }
+
+    private fun recordEngineSuccess(engine: RoutingEngineType) {
+        engineCooldownUntilMs.remove(engine)
+        engineConsecutiveFailures.remove(engine)
+    }
+
+    private fun recordEngineFailure(engine: RoutingEngineType, error: Throwable?) {
+        val now = timeProvider()
+        if (error is RoutingApiException && error.statusCode in setOf(401, 403, 429)) {
+            engineCooldownUntilMs[engine] = now + CIRCUIT_BREAKER_AUTH_COOLDOWN_MS
+            engineConsecutiveFailures.remove(engine)
+            return
+        }
+        val count = engineConsecutiveFailures.compute(engine) { _, prev -> (prev ?: 0) + 1 } ?: 1
+        if (count >= CIRCUIT_BREAKER_FAILURE_THRESHOLD) {
+            engineCooldownUntilMs[engine] = now + CIRCUIT_BREAKER_TRANSIENT_COOLDOWN_MS
+            engineConsecutiveFailures.remove(engine)
         }
     }
 

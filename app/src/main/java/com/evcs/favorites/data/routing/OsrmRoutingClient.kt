@@ -105,6 +105,10 @@ class OsrmRoutingClient(
                 }
                 call.enqueue(object : Callback {
                     override fun onResponse(call: Call, response: Response) {
+                        if (continuation.isCancelled) {
+                            response.close()
+                            return
+                        }
                         continuation.resume(response)
                     }
                     override fun onFailure(call: Call, e: IOException) {
