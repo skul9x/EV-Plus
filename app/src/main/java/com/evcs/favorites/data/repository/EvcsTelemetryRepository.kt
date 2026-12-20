@@ -9,7 +9,10 @@ import com.evcs.favorites.domain.Station24hStatsCalculator
 import com.evcs.favorites.domain.StationAccessTokens
 import com.evcs.favorites.domain.StationPortStatus
 import com.evcs.favorites.domain.StationTelemetry
-import com.evcs.favorites.domain.StationTelemetryParser
+import com.evcs.favorites.domain.availability.StationAvailabilityAdapters
+import com.evcs.favorites.domain.availability.StationAvailabilitySnapshot
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,7 +25,8 @@ data class StationDetailTelemetrySnapshot(
     val telemetry: StationTelemetry,
     val portStatuses: List<StationPortStatus>,
     val stats24h: Station24hStats?,
-    val uToken: String? = telemetry.uToken
+    val uToken: String? = telemetry.uToken,
+    val availabilitySnapshot: StationAvailabilitySnapshot? = null
 )
 
 /**
@@ -31,7 +35,9 @@ data class StationDetailTelemetrySnapshot(
 open class EvcsTelemetryRepository(
     private val dataSource: EvcsTelemetryDataSource,
     private val statsCalculator: Station24hStatsCalculator = Station24hStatsCalculator,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val availabilityStore: StationAvailabilityStore? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis
 ) {
 
     /**
@@ -50,6 +56,7 @@ open class EvcsTelemetryRepository(
         isVin: Boolean = true
     ): Result<StationTelemetry> {
         return dataSource.fetchLiveCharging(stationId, chargeToken, isVin)
+            .map { telemetry -> telemetry.copy(fetchedAtMs = clockMs()) }
     }
 
     /**
@@ -166,13 +173,32 @@ open class EvcsTelemetryRepository(
             if (chargingResult.isFailure) {
                 return@withContext Result.failure(chargingResult.exceptionOrNull()!!)
             }
-            val telemetry = chargingResult.getOrThrow()
-
-            val portStatuses = if (station.powers.isNotEmpty()) {
-                StationTelemetryParser.derivePortStatuses(station.powers, telemetry.busyByKw)
+            val rawTelemetry = chargingResult.getOrThrow()
+            val telemetry = if (rawTelemetry.fetchedAtMs > 0L) {
+                rawTelemetry
             } else {
-                StationTelemetryParser.derivePortStatuses(station.connectors, telemetry.busyByKw)
+                rawTelemetry.copy(fetchedAtMs = clockMs())
             }
+
+            val baseTiers = availabilityStore?.getSnapshot(station.id)?.tiers?.takeIf { it.isNotEmpty() }
+                ?: StationAvailabilityAdapters.fromCachedStation(station, telemetry.fetchedAtMs).tiers
+
+            val candidateSnapshot = StationAvailabilityAdapters.fromChargingTelemetry(
+                stationId = station.id,
+                telemetry = telemetry,
+                baseTiers = baseTiers,
+                baseConnectors = station.connectors,
+                fetchedAtMs = telemetry.fetchedAtMs
+            )
+
+            val effectiveSnapshot = if (availabilityStore != null) {
+                availabilityStore.publish(candidateSnapshot)
+                availabilityStore.getSnapshot(candidateSnapshot.canonicalId) ?: candidateSnapshot
+            } else {
+                candidateSnapshot
+            }
+
+            val portStatuses = StationAvailabilityAdapters.toPortStatuses(effectiveSnapshot)
 
             Result.success(
                 StationDetailTelemetrySnapshot(
@@ -180,10 +206,12 @@ open class EvcsTelemetryRepository(
                     telemetry = telemetry,
                     portStatuses = portStatuses,
                     stats24h = null,
-                    uToken = telemetry.uToken
+                    uToken = telemetry.uToken,
+                    availabilitySnapshot = effectiveSnapshot
                 )
             )
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(e)
         }
     }

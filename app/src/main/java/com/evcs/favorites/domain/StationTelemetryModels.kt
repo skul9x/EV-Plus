@@ -41,6 +41,9 @@ data class StationTelemetry(
     val cleanForecast: String? = null,
     val isLocked: Boolean = false,
     val uToken: String? = null,
+    val notify: String? = null,
+    val sourceTimestampMs: Long? = null,
+    val fetchedAtMs: Long = 0L,
     val totalPorts: Int = 0,
     val charging: Int = 0,
     val free: Int = 0,
@@ -60,7 +63,8 @@ data class StationPortStatus(
     val kw: Int,
     val availablePorts: Int,
     val totalPorts: Int,
-    val busyCount: Int
+    val busyCount: Int,
+    val powerWatts: Long = kw * 1000L
 )
 
 /**

@@ -4,6 +4,9 @@ import com.evcs.favorites.data.model.Station
 import com.evcs.favorites.data.repository.EvcsTelemetryRepository
 import com.evcs.favorites.domain.StationPortStatus
 import com.evcs.favorites.domain.StationTelemetryParser
+import com.evcs.favorites.domain.availability.StationAvailabilityAdapters
+import com.evcs.favorites.domain.availability.StationAvailabilitySnapshot
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
 import com.evcs.favorites.domain.filter.hasDcPorts
 import com.evcs.favorites.domain.photo.StationPhotoProvider
 import com.evcs.favorites.domain.photo.Tier1EvcsStationPhotoProvider
@@ -41,7 +44,8 @@ class StationDetailCoordinator(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val statsTimeoutMs: Long = 3000L,
     private val photoProvider: StationPhotoProvider? = null,
-    private val onPhotosResolved: (suspend (Station, List<String>) -> Unit)? = null
+    private val onPhotosResolved: (suspend (Station, List<String>) -> Unit)? = null,
+    private val availabilityStore: StationAvailabilityStore? = null
 ) {
     private val resolver: EvcsStationNameResolver = photoResolver ?: EvcsStationNameResolver()
     private val effectivePhotoProvider: StationPhotoProvider =
@@ -61,56 +65,105 @@ class StationDetailCoordinator(
     var telemetryPingJob: Job? = null
         private set
 
+    var storeObserverJob: Job? = null
+        private set
+
     /**
      * Derives initial port statuses from station's static powers or connector definitions.
+     * Never fabricates synthetic 1/1 ports when plug totals are unverified.
      */
     fun deriveInitialPortStatuses(station: Station): List<StationPortStatus> {
         if (station.powers.isNotEmpty()) {
-            val hasPlugs = station.powers.any { it.totalPlugs > 0 }
-            if (hasPlugs) {
-                return station.powers.filter { it.typeWatts > 0 }.map { power ->
-                    val kw = (power.typeWatts / 1000).toInt()
-                    val total = if (power.totalPlugs > 0) power.totalPlugs else 1
-                    val avail = if (power.totalPlugs > 0) power.availablePlugs else total
+            val verifiedPowers = station.powers.filter { it.typeWatts > 0L && it.totalPlugs > 0 }
+            if (verifiedPowers.isNotEmpty()) {
+                return verifiedPowers.map { power ->
+                    val kw = (power.typeWatts / 1000L).toInt()
+                    val total = power.totalPlugs
+                    val avail = power.availablePlugs.coerceIn(0, total)
                     StationPortStatus(
                         kw = kw,
                         availablePorts = avail,
                         totalPorts = total,
-                        busyCount = maxOf(0, total - avail)
+                        busyCount = maxOf(0, total - avail),
+                        powerWatts = power.typeWatts
                     )
-                }.sortedByDescending { it.kw }
-            } else {
-                return StationTelemetryParser.derivePortStatuses(station.powers, emptyMap())
+                }.sortedByDescending { it.powerWatts }
             }
+            // Do not fabricate synthetic 1/1 or infer total=1 from unverified connector strings
+            return emptyList()
         }
-        return StationTelemetryParser.derivePortStatuses(station.connectors, emptyMap())
+        return emptyList()
     }
 
     /**
      * Selects a station for detail inspection, triggering synchronous state emission (0ms)
-     * and launching asynchronous enrichment stages.
+     * from [availabilityStore] when available and launching asynchronous enrichment stages.
      */
     fun selectStationForDetail(station: Station): Job {
         activeJob?.cancel()
         photoJob?.cancel()
         telemetryPingJob?.cancel()
         telemetryPingJob = null
+        storeObserverJob?.cancel()
+        storeObserverJob = null
 
-        // Instant Opening (0ms) synchronously
-        val initialPorts = deriveInitialPortStatuses(station)
+        availabilityStore?.setPinnedIds(DETAIL_PIN_OWNER, setOf(station.id))
+
+        val cachedSnapshot = availabilityStore?.getSnapshot(station.id)
+        val hasVerifiedSnapshot = cachedSnapshot != null && isSnapshotVerified(cachedSnapshot)
+        val initialStation = if (hasVerifiedSnapshot) {
+            projectStationPreservingMeta(station, cachedSnapshot!!)
+        } else {
+            station
+        }
+        val initialPorts = if (hasVerifiedSnapshot) {
+            StationAvailabilityAdapters.toPortStatuses(cachedSnapshot!!)
+        } else {
+            deriveInitialPortStatuses(station)
+        }
+
+        // Instant Opening (0ms) synchronously without publishing initialPorts to store
         _stationDetailState.value = StationDetailUiState(
-            station = station,
+            station = initialStation,
             isLoadingTelemetry = true,
             isLoadingStats = true,
-            isLoadingPhotos = station.images.isEmpty(),
+            isLoadingPhotos = initialStation.images.isEmpty(),
             isRefreshing = false,
             portStatuses = initialPorts
         )
 
-        launchPhotoResolution(station)
+        if (availabilityStore != null) {
+            storeObserverJob = coroutineScope.launch(mainDispatcher) {
+                try {
+                    availabilityStore.observeStation(initialStation.id).collect { snapshot ->
+                        if (snapshot == null || !isSnapshotVerified(snapshot)) return@collect
+                        _stationDetailState.update { current ->
+                            val curStation = current.station ?: return@update current
+                            if (!curStation.id.equals(initialStation.id, ignoreCase = true)) {
+                                return@update current
+                            }
+                            val projected = projectStationPreservingMeta(curStation, snapshot)
+                            val projectedPorts = StationAvailabilityAdapters.toPortStatuses(snapshot)
+                            if (projected == curStation && projectedPorts == current.portStatuses) {
+                                current
+                            } else {
+                                current.copy(
+                                    station = projected,
+                                    portStatuses = projectedPorts
+                                )
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                }
+            }
+        }
+
+        launchPhotoResolution(initialStation)
 
         val job = coroutineScope.launch(mainDispatcher) {
-            loadStationDetails(station)
+            loadStationDetails(initialStation)
         }
         activeJob = job
         return job
@@ -160,6 +213,9 @@ class StationDetailCoordinator(
         photoJob = null
         telemetryPingJob?.cancel()
         telemetryPingJob = null
+        storeObserverJob?.cancel()
+        storeObserverJob = null
+        availabilityStore?.setPinnedIds(DETAIL_PIN_OWNER, emptySet())
         _stationDetailState.value = StationDetailUiState()
     }
 
@@ -328,36 +384,77 @@ class StationDetailCoordinator(
                     telemetryRepository.fetchLiveCharging(station.id, tokens.chargeToken)
                 }
                 if (chargingResult.isSuccess) {
-                    val telemetry = chargingResult.getOrThrow()
-                    val derivedPorts = if (station.powers.isNotEmpty()) {
-                        StationTelemetryParser.derivePortStatuses(
-                            powers = station.powers,
-                            busyByKw = telemetry.busyByKw,
-                            hasLiveTelemetry = telemetry.hasLiveTelemetry,
-                            depotMaint = telemetry.depotMaint,
-                            maintPorts = telemetry.maintPorts
-                        )
+                    val rawTelemetry = chargingResult.getOrThrow()
+                    val telemetry = if (rawTelemetry.fetchedAtMs > 0L) {
+                        rawTelemetry
                     } else {
-                        StationTelemetryParser.derivePortStatuses(
-                            connectors = station.connectors,
-                            busyByKw = telemetry.busyByKw,
-                            hasLiveTelemetry = telemetry.hasLiveTelemetry,
-                            depotMaint = telemetry.depotMaint,
-                            maintPorts = telemetry.maintPorts
-                        )
+                        rawTelemetry.copy(fetchedAtMs = System.currentTimeMillis())
                     }
-                    val livePorts = if (derivedPorts.isEmpty() && !telemetry.portsHtml.isNullOrBlank()) {
-                        StationTelemetryParser.parsePortsHtml(telemetry.portsHtml)
-                    } else {
-                        derivedPorts
-                    }
-                    updateStateIfCurrent(generation, station.id) {
-                        it.copy(
-                            isLoadingTelemetry = false,
+
+                    val livePorts: List<StationPortStatus>
+                    val winningSnapshot: StationAvailabilitySnapshot?
+                    if (availabilityStore != null) {
+                        val baseTiers = availabilityStore.getSnapshot(station.id)?.tiers?.takeIf { it.isNotEmpty() }
+                            ?: StationAvailabilityAdapters.fromCachedStation(station, telemetry.fetchedAtMs).tiers
+                        val candidateSnapshot = StationAvailabilityAdapters.fromChargingTelemetry(
+                            stationId = station.id,
                             telemetry = telemetry,
-                            cleanForecast = telemetry.cleanForecast,
-                            portStatuses = livePorts
+                            baseTiers = baseTiers,
+                            baseConnectors = station.connectors,
+                            fetchedAtMs = telemetry.fetchedAtMs
                         )
+                        availabilityStore.publish(candidateSnapshot)
+                        winningSnapshot = availabilityStore.getSnapshot(candidateSnapshot.canonicalId) ?: candidateSnapshot
+                        livePorts = if (isSnapshotVerified(winningSnapshot)) {
+                            StationAvailabilityAdapters.toPortStatuses(winningSnapshot)
+                        } else {
+                            emptyList()
+                        }
+                    } else {
+                        winningSnapshot = null
+                        val derivedPorts = if (station.powers.isNotEmpty()) {
+                            StationTelemetryParser.derivePortStatuses(
+                                powers = station.powers,
+                                busyByKw = telemetry.busyByKw,
+                                connectors = station.connectors,
+                                hasLiveTelemetry = telemetry.hasLiveTelemetry,
+                                depotMaint = telemetry.depotMaint,
+                                maintPorts = telemetry.maintPorts
+                            )
+                        } else {
+                            StationTelemetryParser.derivePortStatuses(
+                                connectors = station.connectors,
+                                busyByKw = telemetry.busyByKw,
+                                hasLiveTelemetry = telemetry.hasLiveTelemetry,
+                                depotMaint = telemetry.depotMaint,
+                                maintPorts = telemetry.maintPorts
+                            )
+                        }
+                        livePorts = if (derivedPorts.isEmpty() && !telemetry.portsHtml.isNullOrBlank()) {
+                            StationTelemetryParser.parsePortsHtml(telemetry.portsHtml)
+                        } else {
+                            derivedPorts
+                        }
+                    }
+
+                    updateStateIfCurrent(generation, station.id) { current ->
+                        val curStation = current.station
+                        if (winningSnapshot != null && isSnapshotVerified(winningSnapshot) && curStation != null) {
+                            current.copy(
+                                isLoadingTelemetry = false,
+                                telemetry = telemetry,
+                                cleanForecast = telemetry.cleanForecast,
+                                station = projectStationPreservingMeta(curStation, winningSnapshot),
+                                portStatuses = livePorts
+                            )
+                        } else {
+                            current.copy(
+                                isLoadingTelemetry = false,
+                                telemetry = telemetry,
+                                cleanForecast = telemetry.cleanForecast,
+                                portStatuses = if (livePorts.isNotEmpty()) livePorts else current.portStatuses
+                            )
+                        }
                     }
 
                     // Stage 3: Telemetry Ping fire-and-forget (tracked for cancellation)
@@ -461,7 +558,31 @@ class StationDetailCoordinator(
         }
     }
 
+    private fun isSnapshotVerified(snapshot: StationAvailabilitySnapshot): Boolean {
+        return snapshot.validity.isLiveUsable && (
+            snapshot.tiers.any { it.hasVerifiedTelemetry && it.totalCount > 0 } ||
+                snapshot.depotStatus.blocksAvailability
+            )
+    }
+
+    private fun projectStationPreservingMeta(
+        station: Station,
+        snapshot: StationAvailabilitySnapshot
+    ): Station {
+        val projected = StationAvailabilityAdapters.projectToStation(station, snapshot)
+        return projected.copy(
+            images = station.images,
+            image = station.image,
+            drivingMetrics = station.drivingMetrics,
+            distanceKm = station.distanceKm,
+            name = station.name,
+            address = station.address
+        )
+    }
+
     companion object {
+        const val DETAIL_PIN_OWNER = "detail"
+
         /**
          * Detects when a station is a non-VinFast or pure AC station without standard EVCS web scraping endpoints.
          */

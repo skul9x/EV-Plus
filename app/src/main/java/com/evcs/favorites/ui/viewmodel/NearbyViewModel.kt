@@ -17,6 +17,10 @@ import com.evcs.favorites.data.logging.DebugLogLevel
 import com.evcs.favorites.data.logging.DebugLogTag
 import com.evcs.favorites.data.routing.RoutingSettings
 import com.evcs.favorites.data.network.here.HereEvApiClient
+import com.evcs.favorites.domain.availability.StationAvailabilityAdapters
+import com.evcs.favorites.domain.availability.StationAvailabilitySnapshot
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
+import com.evcs.favorites.domain.availability.canonicalStationId
 import com.evcs.favorites.domain.filter.NearbyStationFilter
 import com.evcs.favorites.domain.location.DistanceCalculator
 import com.evcs.favorites.domain.location.LocationService
@@ -79,7 +83,8 @@ class NearbyViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = if (ioDispatcher === Dispatchers.IO) Dispatchers.Default else ioDispatcher,
     private val routingDebounceMs: Long = 600L,
-    private val photoProvider: StationPhotoProvider? = null
+    private val photoProvider: StationPhotoProvider? = null,
+    private val availabilityStore: StationAvailabilityStore? = null
 ) : ViewModel() {
 
     private val hereClient: HereEvApiClient = hereEvApiClient ?: HereEvApiClient(
@@ -103,7 +108,8 @@ class NearbyViewModel(
             viewModelScope.launch(ioDispatcher) {
                 repository.updateFavoriteStationPhotos(station.id, images)
             }
-        }
+        },
+        availabilityStore = availabilityStore
     )
 
     val stationDetailState: StateFlow<StationDetailUiState> = stationDetailCoordinator.stationDetailState
@@ -227,6 +233,62 @@ class NearbyViewModel(
             }
         }
 
+        // Observe canonical SSOT availability store and project atomically onto rawStations & top10DisplayStations
+        if (availabilityStore != null) {
+            viewModelScope.launch(dispatcher) {
+                try {
+                    availabilityStore.snapshots.collect { snapshotMap ->
+                        if (snapshotMap.isEmpty()) return@collect
+                        _uiState.update { state ->
+                            if (state.rawStations.isEmpty() && state.top10DisplayStations.isEmpty()) {
+                                return@update state
+                            }
+                            var rawChanged = false
+                            val projectedRaw = state.rawStations.map { station ->
+                                val snap = snapshotMap[canonicalStationId(station.id)]
+                                if (snap != null && isVerifiedSnapshot(snap)) {
+                                    val projected = projectStationPreservingMeta(station, snap)
+                                    if (projected != station) {
+                                        rawChanged = true
+                                        projected
+                                    } else {
+                                        station
+                                    }
+                                } else {
+                                    station
+                                }
+                            }
+                            var top10Changed = false
+                            val projectedTop10 = state.top10DisplayStations.map { station ->
+                                val snap = snapshotMap[canonicalStationId(station.id)]
+                                if (snap != null && isVerifiedSnapshot(snap)) {
+                                    val projected = projectStationPreservingMeta(station, snap)
+                                    if (projected != station) {
+                                        top10Changed = true
+                                        projected
+                                    } else {
+                                        station
+                                    }
+                                } else {
+                                    station
+                                }
+                            }
+                            if (!rawChanged && !top10Changed) {
+                                state
+                            } else {
+                                state.copy(
+                                    rawStations = if (rawChanged) projectedRaw else state.rawStations,
+                                    top10DisplayStations = if (top10Changed) projectedTop10 else state.top10DisplayStations
+                                )
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                }
+            }
+        }
+
         // Observe routing preferences changes
         viewModelScope.launch(dispatcher) {
             prefsManager.settings.collect { newSettings ->
@@ -332,7 +394,7 @@ class NearbyViewModel(
                         return@launch
                     }
 
-                    val raw = searchResult.getOrThrow()
+                    val raw = projectStationsFromStore(searchResult.getOrThrow())
                     _uiState.update {
                         it.copy(
                             rawStations = raw,
@@ -745,7 +807,7 @@ class NearbyViewModel(
                         return@launch
                     }
 
-                    val raw = searchResult.getOrThrow()
+                    val raw = projectStationsFromStore(searchResult.getOrThrow())
                     _uiState.update {
                         it.copy(
                             rawStations = raw,
@@ -859,7 +921,7 @@ class NearbyViewModel(
                         return@launch
                     }
 
-                    val raw = searchResult.getOrThrow()
+                    val raw = projectStationsFromStore(searchResult.getOrThrow())
                     _uiState.update {
                         it.copy(
                             rawStations = raw,
@@ -1042,7 +1104,7 @@ class NearbyViewModel(
                         }
                         return@launch
                     }
-                    val fetchedRaw = searchResult.getOrThrow()
+                    val fetchedRaw = projectStationsFromStore(searchResult.getOrThrow())
                     _uiState.update {
                         it.copy(
                             rawStations = fetchedRaw,
@@ -1439,6 +1501,42 @@ class NearbyViewModel(
         }
     }
 
+    private fun projectStationsFromStore(stations: List<Station>): List<Station> {
+        val store = availabilityStore ?: return stations
+        val snapshotMap = store.snapshots.value
+        if (snapshotMap.isEmpty() || stations.isEmpty()) return stations
+        return stations.map { station ->
+            val snap = snapshotMap[canonicalStationId(station.id)]
+            if (snap != null && isVerifiedSnapshot(snap)) {
+                projectStationPreservingMeta(station, snap)
+            } else {
+                station
+            }
+        }
+    }
+
+    private fun isVerifiedSnapshot(snapshot: StationAvailabilitySnapshot): Boolean {
+        return snapshot.validity.isLiveUsable && (
+            snapshot.tiers.any { it.hasVerifiedTelemetry && it.totalCount > 0 } ||
+                snapshot.depotStatus.blocksAvailability
+            )
+    }
+
+    private fun projectStationPreservingMeta(
+        station: Station,
+        snapshot: StationAvailabilitySnapshot
+    ): Station {
+        val projected = StationAvailabilityAdapters.projectToStation(station, snapshot)
+        return projected.copy(
+            images = station.images,
+            image = station.image,
+            drivingMetrics = station.drivingMetrics,
+            distanceKm = station.distanceKm,
+            name = station.name,
+            address = station.address
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
         scanJob?.cancel()
@@ -1467,7 +1565,8 @@ class NearbyViewModel(
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = if (ioDispatcher === Dispatchers.IO) Dispatchers.Default else ioDispatcher,
             routingDebounceMs: Long = 600L,
-            photoProvider: StationPhotoProvider? = null
+            photoProvider: StationPhotoProvider? = null,
+            availabilityStore: StationAvailabilityStore? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1486,7 +1585,8 @@ class NearbyViewModel(
                     ioDispatcher = ioDispatcher,
                     defaultDispatcher = defaultDispatcher,
                     routingDebounceMs = routingDebounceMs,
-                    photoProvider = photoProvider
+                    photoProvider = photoProvider,
+                    availabilityStore = availabilityStore
                 ) as T
             }
         }

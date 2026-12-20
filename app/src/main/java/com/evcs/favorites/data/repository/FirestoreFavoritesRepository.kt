@@ -4,6 +4,7 @@ import com.evcs.favorites.data.api.EvcsApiClient
 import com.evcs.favorites.data.auth.AuthService
 import com.evcs.favorites.data.auth.SessionStorage
 import com.evcs.favorites.data.model.Station
+import com.evcs.favorites.domain.availability.DepotAvailabilityStatus
 import com.evcs.favorites.domain.model.AuthState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -637,8 +638,8 @@ class FirestoreFavoritesRepository(
             )
             else -> Triple(
                 emptyList(),
-                maxOf(pNorm.totalAvailablePlugs, sNorm.totalAvailablePlugs),
-                maxOf(pNorm.totalPlugs, sNorm.totalPlugs)
+                0,
+                0
             )
         }
 
@@ -653,11 +654,13 @@ class FirestoreFavoritesRepository(
             ?: sNorm.connectors.takeIf { it.isNotBlank() }
             ?: resolvedPowers.joinToString(", ") { it.label }
 
-        val resolvedDepotStatus = pNorm.depotStatus.takeIf {
-            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
-        } ?: sNorm.depotStatus.takeIf {
-            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
-        } ?: "Unknown"
+        val resolvedDepotStatus = DepotAvailabilityStatus.fromLegacyString(
+            pNorm.depotStatus.takeIf {
+                it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
+            } ?: sNorm.depotStatus.takeIf {
+                it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
+            }
+        ).toLegacyStationStatus()
 
         val resolvedWorkingTime = pNorm.workingTimeDescription.takeIf {
             it.isNotBlank() && it != "24/7"

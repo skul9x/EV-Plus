@@ -17,6 +17,7 @@ import com.evcs.favorites.data.repository.FirestoreFavoritesRepository
 import com.evcs.favorites.data.routing.HereMatrixRoutingClient
 import com.evcs.favorites.data.routing.MultiTierRoutingCoordinator
 import com.evcs.favorites.data.routing.ValhallaRoutingClient
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
 import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.focus.FocusModeTelemetryEngine
 import com.evcs.favorites.focus.StationNameDiskCache
@@ -31,6 +32,7 @@ interface AppContainer {
     val hereEvApiClient: HereEvApiClient
     val evcsApiClient: EvcsApiClient
     val evcsStationNameResolver: EvcsStationNameResolver
+    val stationAvailabilityStore: StationAvailabilityStore
     val sessionManager: SessionManager
     val evcsRepository: EvcsRepository
     val authService: AuthService
@@ -60,6 +62,10 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
             oauthManager = hereOAuthManager,
             stationNameResolver = evcsStationNameResolver
         )
+    }
+
+    override val stationAvailabilityStore: StationAvailabilityStore by lazy {
+        StationAvailabilityStore()
     }
 
     override val sessionManager: SessionManager by lazy {
@@ -105,7 +111,8 @@ class DefaultAppContainer(private val context: Context? = null) : AppContainer {
             legacyStorage = legacyStorage,
             autoResolveCoordinates = true,
             firestoreFavoritesRepository = firestoreFavoritesRepository,
-            hereEvApiClient = hereEvApiClient
+            hereEvApiClient = hereEvApiClient,
+            availabilityStore = stationAvailabilityStore
         )
     }
 

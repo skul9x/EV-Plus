@@ -102,7 +102,8 @@ class MainActivity : ComponentActivity() {
     private val focusModePreferences by lazy { FocusModePreferences.create(applicationContext) }
     private val telemetryRepository by lazy {
         com.evcs.favorites.data.repository.EvcsTelemetryRepository(
-            com.evcs.favorites.data.telemetry.EvcsTelemetryDataSource(sessionManager)
+            dataSource = com.evcs.favorites.data.telemetry.EvcsTelemetryDataSource(sessionManager),
+            availabilityStore = appContainer.stationAvailabilityStore
         )
     }
 
@@ -115,7 +116,8 @@ class MainActivity : ComponentActivity() {
             routingPreferencesManager = routingPreferencesManager,
             routingCoordinator = appContainer.multiTierRoutingCoordinator,
             telemetryRepository = telemetryRepository,
-            stationNameResolver = appContainer.evcsStationNameResolver
+            stationNameResolver = appContainer.evcsStationNameResolver,
+            availabilityStore = appContainer.stationAvailabilityStore
         )
     }
 
@@ -130,7 +132,8 @@ class MainActivity : ComponentActivity() {
             smartFilterPreferences = smartFilterPreferences,
             telemetryRepository = telemetryRepository,
             hereEvApiClient = appContainer.hereEvApiClient,
-            stationNameResolver = appContainer.evcsStationNameResolver
+            stationNameResolver = appContainer.evcsStationNameResolver,
+            availabilityStore = appContainer.stationAvailabilityStore
         )
     }
 

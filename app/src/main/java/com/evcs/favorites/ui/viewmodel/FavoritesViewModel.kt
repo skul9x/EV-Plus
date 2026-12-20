@@ -23,6 +23,10 @@ import com.evcs.favorites.domain.location.LocationService
 import com.evcs.favorites.domain.photo.StationPhotoProvider
 import com.evcs.favorites.data.model.PowerPort
 import com.evcs.favorites.domain.StationPortStatus
+import com.evcs.favorites.domain.availability.StationAvailabilityAdapters
+import com.evcs.favorites.domain.availability.StationAvailabilitySnapshot
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
+import com.evcs.favorites.domain.availability.canonicalStationId
 import com.evcs.favorites.domain.filter.hasDcPorts
 import com.evcs.favorites.focus.EvcsStationNameResolver
 import com.evcs.favorites.ui.state.FavoritesUiState
@@ -65,7 +69,8 @@ class FavoritesViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val stationNameResolver: EvcsStationNameResolver? = null,
-    private val photoProvider: StationPhotoProvider? = null
+    private val photoProvider: StationPhotoProvider? = null,
+    private val availabilityStore: StationAvailabilityStore? = null
 ) : ViewModel() {
 
     val authState: StateFlow<AuthState> = authService?.authState ?: MutableStateFlow(AuthState.Unauthenticated)
@@ -85,7 +90,8 @@ class FavoritesViewModel(
         photoProvider = photoProvider,
         onPhotosResolved = { station, images ->
             persistResolvedFavoritePhotos(station.id, images)
-        }
+        },
+        availabilityStore = availabilityStore
     )
 
     val stationDetailState: StateFlow<StationDetailUiState> = stationDetailCoordinator.stationDetailState
@@ -281,6 +287,10 @@ class FavoritesViewModel(
                 }
 
                 if (hasNewStations && stationsToEnrich != null) {
+                    availabilityStore?.setPinnedIds(
+                        FAVORITES_PIN_OWNER,
+                        stationsToEnrich!!.map { it.id }.toSet()
+                    )
                     enrichFavoritesWithTelemetry(stationsToEnrich)
                     if (userLat != null && userLon != null) {
                         executeRoutingPipeline(
@@ -290,17 +300,65 @@ class FavoritesViewModel(
                             forceRefresh = false
                         )
                     }
+                } else if (stationsToEnrich != null) {
+                    availabilityStore?.setPinnedIds(
+                        FAVORITES_PIN_OWNER,
+                        stationsToEnrich!!.map { it.id }.toSet()
+                    )
                 }
             }
         }
 
-        // Observe station detail coordinator for two-way telemetry sync-back to favorites list
-        viewModelScope.launch(dispatcher) {
-            stationDetailCoordinator.stationDetailState.collect { detailState ->
-                val station = detailState.station ?: return@collect
-                val portStatuses = detailState.portStatuses
-                if (portStatuses.isNotEmpty() && (!detailState.isLoadingTelemetry || portStatuses.any { it.totalPorts > 0 })) {
-                    updateStationWithTelemetry(station.id, portStatuses)
+        // Observe canonical SSOT availability store for atomic projection onto Favorites & Detail selection
+        if (availabilityStore != null) {
+            viewModelScope.launch(dispatcher) {
+                try {
+                    availabilityStore.snapshots.collect { snapshotMap ->
+                        if (snapshotMap.isEmpty()) return@collect
+                        var updatedSelectedStation: Station? = null
+                        _uiState.update { currentState ->
+                            if (currentState !is FavoritesUiState.Success) return@update currentState
+                            var anyChanged = false
+                            val projectedStations = currentState.stations.map { station ->
+                                val snap = snapshotMap[canonicalStationId(station.id)]
+                                if (snap != null && isVerifiedSnapshot(snap)) {
+                                    val projected = projectStationPreservingMeta(station, snap)
+                                    if (projected != station) {
+                                        anyChanged = true
+                                        projected
+                                    } else {
+                                        station
+                                    }
+                                } else {
+                                    station
+                                }
+                            }
+                            if (!anyChanged) {
+                                currentState
+                            } else {
+                                val nextSelected = currentState.selectedStationForDetail?.let { sel ->
+                                    projectedStations.find { it.id.equals(sel.id, ignoreCase = true) } ?: sel
+                                }
+                                updatedSelectedStation = nextSelected
+                                currentState.copy(
+                                    stations = projectedStations,
+                                    selectedStationForDetail = nextSelected
+                                )
+                            }
+                        }
+                        val nextSelected = updatedSelectedStation
+                        if (nextSelected != null) {
+                            _selectedStationForDetail.update { cur ->
+                                if (cur != null && cur.id.equals(nextSelected.id, ignoreCase = true)) {
+                                    nextSelected
+                                } else {
+                                    cur
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 }
             }
         }
@@ -389,7 +447,7 @@ class FavoritesViewModel(
 
             val result = repository.getFavorites(userLat, userLon)
             if (result.isSuccess) {
-                val stations = result.getOrThrow()
+                val stations = projectStationsFromStore(result.getOrThrow())
 
                 // Step 1: Immediate 0ms Haversine sort
                 val step1Stations = if (userLat != null && userLon != null) {
@@ -406,6 +464,11 @@ class FavoritesViewModel(
                         selectedStationForDetail = _selectedStationForDetail.value
                     )
                 }
+
+                availabilityStore?.setPinnedIds(
+                    FAVORITES_PIN_OWNER,
+                    step1Stations.map { it.id }.toSet()
+                )
 
                 // Trigger on-demand live telemetry enrichment
                 enrichFavoritesWithTelemetry(step1Stations)
@@ -477,7 +540,7 @@ class FavoritesViewModel(
 
                 val result = repository.refreshFavorites(userLat, userLon)
                 if (result.isSuccess) {
-                    val stations = result.getOrThrow()
+                    val stations = projectStationsFromStore(result.getOrThrow())
                     val step1Stations = if (userLat != null && userLon != null) {
                         withContext(defaultDispatcher) {
                             DistanceCalculator.sortByDistance(stations, userLat, userLon)
@@ -493,6 +556,11 @@ class FavoritesViewModel(
                             selectedStationForDetail = _selectedStationForDetail.value
                         )
                     }
+
+                    availabilityStore?.setPinnedIds(
+                        FAVORITES_PIN_OWNER,
+                        step1Stations.map { it.id }.toSet()
+                    )
 
                     // Trigger on-demand live telemetry enrichment bypassing TTL on explicit refresh
                     enrichFavoritesWithTelemetry(step1Stations, forceRefresh = true)
@@ -851,6 +919,7 @@ class FavoritesViewModel(
         }
         pendingEmail = ""
         _selectedStationForDetail.value = null
+        availabilityStore?.setPinnedIds(FAVORITES_PIN_OWNER, emptySet())
         stationDetailCoordinator.dismissStationDetail()
         currentCoordinates = null
         lastProcessedCoordinates = null
@@ -927,38 +996,77 @@ class FavoritesViewModel(
                                 if (resolvedPorts.isNullOrEmpty()) {
                                     val hereClient = repository.hereEvApiClient
                                     if (hereClient != null && (station.latitude != 0.0 || station.longitude != 0.0)) {
-                                        val hereResult = hereClient.fetchStationById(
-                                            stationId = station.id,
-                                            latitude = station.latitude,
-                                            longitude = station.longitude,
-                                            radiusMeters = 1000,
-                                            dcOnly = false
-                                        )
-                                        if (hereResult.isSuccess) {
-                                            val hereStation = hereResult.getOrNull()
-                                            val herePorts = hereStation?.powers?.mapNotNull { power ->
-                                                val kw = (power.typeWatts / 1000).toInt()
-                                                if (kw > 0 && power.totalPlugs > 0) {
-                                                    StationPortStatus(
-                                                        kw = kw,
-                                                        availablePorts = power.availablePlugs,
-                                                        totalPorts = power.totalPlugs,
-                                                        busyCount = maxOf(0, power.totalPlugs - power.availablePlugs)
-                                                    )
-                                                } else {
-                                                    null
+                                        if (availabilityStore != null) {
+                                            val rawHereResult = hereClient.fetchStationsRaw(
+                                                latitude = station.latitude,
+                                                longitude = station.longitude,
+                                                radiusMeters = 1000,
+                                                maxResults = 10
+                                            )
+                                            if (rawHereResult.isSuccess) {
+                                                val candidates = rawHereResult.getOrThrow().allStations
+                                                val cleanTarget = station.id.trim().lowercase()
+                                                val targetNoPrefix = cleanTarget.removePrefix("c.")
+                                                val matchedHere = candidates.firstOrNull { st ->
+                                                    val cid = st.id.trim().lowercase()
+                                                    val ccpo = st.cpoId?.trim()?.lowercase()
+                                                    cid == cleanTarget ||
+                                                        cid.removePrefix("c.") == targetNoPrefix ||
+                                                        ccpo == cleanTarget ||
+                                                        ccpo?.removePrefix("c.") == targetNoPrefix
                                                 }
-                                            }.orEmpty()
-                                            if (herePorts.isNotEmpty()) {
-                                                resolvedPorts = herePorts
+                                                if (matchedHere != null) {
+                                                    val candidateSnap = StationAvailabilityAdapters.fromHereStation(
+                                                        hereStation = matchedHere,
+                                                        dcOnly = false,
+                                                        carOnly = true,
+                                                        fetchedAtMs = timeProvider()
+                                                    )
+                                                    availabilityStore.publish(candidateSnap)
+                                                    val winning = availabilityStore.getSnapshot(candidateSnap.canonicalId)
+                                                        ?: candidateSnap
+                                                    if (isVerifiedSnapshot(winning)) {
+                                                        resolvedPorts = StationAvailabilityAdapters.toPortStatuses(winning)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val hereResult = hereClient.fetchStationById(
+                                                stationId = station.id,
+                                                latitude = station.latitude,
+                                                longitude = station.longitude,
+                                                radiusMeters = 1000,
+                                                dcOnly = false
+                                            )
+                                            if (hereResult.isSuccess) {
+                                                val hereStation = hereResult.getOrNull()
+                                                val herePorts = hereStation?.powers?.mapNotNull { power ->
+                                                    val kw = (power.typeWatts / 1000).toInt()
+                                                    if (kw > 0 && power.totalPlugs > 0) {
+                                                        StationPortStatus(
+                                                            kw = kw,
+                                                            availablePorts = power.availablePlugs,
+                                                            totalPorts = power.totalPlugs,
+                                                            busyCount = maxOf(0, power.totalPlugs - power.availablePlugs),
+                                                            powerWatts = power.typeWatts
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
+                                                }.orEmpty()
+                                                if (herePorts.isNotEmpty()) {
+                                                    resolvedPorts = herePorts
+                                                }
                                             }
                                         }
                                     }
                                 }
 
                                 if (!resolvedPorts.isNullOrEmpty()) {
-                                    withContext(dispatcher) {
-                                        updateStationWithTelemetry(station.id, resolvedPorts)
+                                    if (availabilityStore == null) {
+                                        withContext(dispatcher) {
+                                            updateStationWithTelemetry(station.id, resolvedPorts)
+                                        }
                                     }
                                     telemetryLastEnrichedAt[station.id] = timeProvider()
                                 }
@@ -988,53 +1096,67 @@ class FavoritesViewModel(
      * and updates depotStatus coherently.
      */
     fun updateStationWithTelemetry(stationId: String, portStatuses: List<StationPortStatus>) {
-        val totalAvailable = portStatuses.sumOf { it.availablePorts }
-        val totalPlugs = portStatuses.sumOf { it.totalPorts }
-
         _uiState.update { currentState ->
             if (currentState !is FavoritesUiState.Success) return@update currentState
             val updatedStations = currentState.stations.map { station ->
                 if (station.id == stationId) {
                     val updatedPowers = if (station.powers.isNotEmpty()) {
-                        val portMap = portStatuses.associateBy { it.kw }
-                        val existingKws = mutableSetOf<Int>()
+                        val portMap = portStatuses.associateBy { it.powerWatts.takeIf { w -> w > 0L } ?: (it.kw * 1000L) }
+                        val existingWatts = mutableSetOf<Long>()
                         val mergedExisting = station.powers.map { power ->
-                            val kw = (power.typeWatts / 1000).toInt()
-                            existingKws.add(kw)
-                            val matchingStatus = portMap[kw]
+                            val watts = power.typeWatts
+                            val kw = (watts / 1000L).toInt()
+                            existingWatts.add(watts)
+                            val matchingStatus = portMap[watts]
                             if (matchingStatus != null) {
+                                val label = power.label.ifBlank { "${kw}kW" }
                                 power.copy(
-                                    availablePlugs = matchingStatus.availablePorts,
-                                    totalPlugs = matchingStatus.totalPorts,
-                                    displayString = "${power.label.ifBlank { "${kw}kW" }}: trống ${matchingStatus.availablePorts}/${matchingStatus.totalPorts} cổng"
+                                    availablePlugs = matchingStatus.availablePorts.coerceIn(0, maxOf(0, matchingStatus.totalPorts)),
+                                    totalPlugs = maxOf(0, matchingStatus.totalPorts),
+                                    displayString = "$label: trống ${matchingStatus.availablePorts}/${matchingStatus.totalPorts} cổng"
                                 )
                             } else {
                                 power
                             }
                         }
                         val newlyDiscovered = portStatuses
-                            .filter { it.kw !in existingKws }
+                            .filter { status ->
+                                val watts = status.powerWatts.takeIf { it > 0L } ?: (status.kw * 1000L)
+                                watts > 0L && watts !in existingWatts
+                            }
                             .map { status ->
+                                val watts = status.powerWatts.takeIf { it > 0L } ?: (status.kw * 1000L)
+                                val label = com.evcs.favorites.domain.availability.formatPowerWattsLabel(watts)
                                 PowerPort(
-                                    typeWatts = status.kw * 1000L,
-                                    label = "${status.kw}kW",
-                                    availablePlugs = status.availablePorts,
-                                    totalPlugs = status.totalPorts,
-                                    displayString = "${status.kw}kW: trống ${status.availablePorts}/${status.totalPorts} cổng"
+                                    typeWatts = watts,
+                                    label = label,
+                                    availablePlugs = status.availablePorts.coerceIn(0, maxOf(0, status.totalPorts)),
+                                    totalPlugs = maxOf(0, status.totalPorts),
+                                    displayString = "$label: trống ${status.availablePorts}/${status.totalPorts} cổng"
                                 )
                             }
                         (mergedExisting + newlyDiscovered).sortedByDescending { it.typeWatts }
                     } else {
-                        portStatuses.sortedByDescending { it.kw }.map { status ->
-                            PowerPort(
-                                typeWatts = status.kw * 1000L,
-                                label = "${status.kw}kW",
-                                availablePlugs = status.availablePorts,
-                                totalPlugs = status.totalPorts,
-                                displayString = "${status.kw}kW: trống ${status.availablePorts}/${status.totalPorts} cổng"
-                            )
-                        }
+                        portStatuses
+                            .mapNotNull { status ->
+                                val watts = status.powerWatts.takeIf { it > 0L } ?: (status.kw * 1000L)
+                                if (watts <= 0L) null else watts to status
+                            }
+                            .sortedByDescending { it.first }
+                            .map { (watts, status) ->
+                                val label = com.evcs.favorites.domain.availability.formatPowerWattsLabel(watts)
+                                PowerPort(
+                                    typeWatts = watts,
+                                    label = label,
+                                    availablePlugs = status.availablePorts.coerceIn(0, maxOf(0, status.totalPorts)),
+                                    totalPlugs = maxOf(0, status.totalPorts),
+                                    displayString = "$label: trống ${status.availablePorts}/${status.totalPorts} cổng"
+                                )
+                            }
                     }
+
+                    val totalAvailable = updatedPowers.sumOf { maxOf(0, it.availablePlugs) }
+                    val totalPlugs = updatedPowers.sumOf { maxOf(0, it.totalPlugs) }
 
                     val updatedDepotStatus = when {
                         station.depotStatus.equals("Maintaining", ignoreCase = true) ||
@@ -1174,16 +1296,54 @@ class FavoritesViewModel(
         )
     }
 
+    private fun projectStationsFromStore(stations: List<Station>): List<Station> {
+        val store = availabilityStore ?: return stations
+        val snapshotMap = store.snapshots.value
+        if (snapshotMap.isEmpty() || stations.isEmpty()) return stations
+        return stations.map { station ->
+            val snap = snapshotMap[canonicalStationId(station.id)]
+            if (snap != null && isVerifiedSnapshot(snap)) {
+                projectStationPreservingMeta(station, snap)
+            } else {
+                station
+            }
+        }
+    }
+
+    private fun isVerifiedSnapshot(snapshot: StationAvailabilitySnapshot): Boolean {
+        return snapshot.validity.isLiveUsable && (
+            snapshot.tiers.any { it.hasVerifiedTelemetry && it.totalCount > 0 } ||
+                snapshot.depotStatus.blocksAvailability
+            )
+    }
+
+    private fun projectStationPreservingMeta(
+        station: Station,
+        snapshot: StationAvailabilitySnapshot
+    ): Station {
+        val projected = StationAvailabilityAdapters.projectToStation(station, snapshot)
+        return projected.copy(
+            images = station.images,
+            image = station.image,
+            drivingMetrics = station.drivingMetrics,
+            distanceKm = station.distanceKm,
+            name = station.name,
+            address = station.address
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
         favoritesLoadJob?.cancel()
         routingJob?.cancel()
         telemetryEnrichmentJob?.cancel()
         removeJobs.clear()
+        availabilityStore?.setPinnedIds(FAVORITES_PIN_OWNER, emptySet())
         stationDetailCoordinator.dismissStationDetail()
     }
 
     companion object {
+        const val FAVORITES_PIN_OWNER = "favorites"
         const val CACHE_TTL_MS = 180_000L // 3 minutes
         const val TELEMETRY_TTL_MS = 60_000L // 60 seconds
         const val MIN_DISPLACEMENT_METERS = 20.0
@@ -1201,7 +1361,8 @@ class FavoritesViewModel(
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
             stationNameResolver: EvcsStationNameResolver? = null,
-            photoProvider: StationPhotoProvider? = null
+            photoProvider: StationPhotoProvider? = null,
+            availabilityStore: StationAvailabilityStore? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1217,7 +1378,8 @@ class FavoritesViewModel(
                     ioDispatcher = ioDispatcher,
                     defaultDispatcher = defaultDispatcher,
                     stationNameResolver = stationNameResolver,
-                    photoProvider = photoProvider
+                    photoProvider = photoProvider,
+                    availabilityStore = availabilityStore
                 ) as T
             }
         }

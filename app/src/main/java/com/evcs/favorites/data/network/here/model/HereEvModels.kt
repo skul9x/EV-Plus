@@ -2,9 +2,15 @@ package com.evcs.favorites.data.network.here.model
 
 import com.evcs.favorites.data.model.PowerPort
 import com.evcs.favorites.data.model.Station
+import com.evcs.favorites.domain.availability.ConnectorAvailabilityState
+import com.evcs.favorites.domain.availability.DepotAvailabilityStatus
+import com.evcs.favorites.domain.availability.PowerClass
+import com.evcs.favorites.domain.availability.formatPowerWattsLabel
 import com.evcs.favorites.focus.EvcsStationNameResolver
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.roundToInt
 
 /**
@@ -51,7 +57,9 @@ data class HereEvStation(
     val position: HerePosition? = null,
     val connectors: HereConnectorsContainer? = null,
     val rawConnectors: List<HereConnector>? = null,
-    val evse: List<HereEvse>? = null
+    val evse: List<HereEvse>? = null,
+    val lastUpdateTimestamp: String? = null,
+    val totalNumberOfConnectors: Int? = null
 ) {
     fun allConnectors(): List<HereConnector> {
         val list = mutableListOf<HereConnector>()
@@ -156,7 +164,9 @@ data class HereConnector(
     val connectorStatuses: HereConnectorStatusesContainer? = null,
     val rawStatuses: List<HereConnectorStatus>? = null,
     val numberOfAvailable: Int? = null,
-    val numberOfConnectors: Int? = null
+    val numberOfConnectors: Int? = null,
+    val lastUpdateTimestamp: String? = null,
+    val chargeCapacity: String? = null
 ) {
     fun allStatuses(): List<HereConnectorStatus> {
         return connectorStatuses?.connectorStatus ?: rawStatuses ?: emptyList()
@@ -169,25 +179,82 @@ data class HereConnector(
         get() = if (maxPowerLevel >= 1000.0) maxPowerLevel / 1000.0 else maxPowerLevel
 
     /**
-     * Identifies whether this connector represents a DC fast charger (>= 20kW, excluding 22kW AC).
+     * Resolves [PowerClass] using:
+     * 1. Explicit `powerType` (`DC` / `AC`).
+     * 2. `chargeCapacity` voltage descriptor (`VDC` / `VAC`).
+     * 3. `connectorType` name/id (`combo`, `CCS`, `CHAdeMO`, id `"34"` -> DC; `type 2`/`mennekes` -> AC).
+     * 4. Exact wattage fallback (`>= 20_000L && != 22_000L` -> DC; `> 0L` -> AC).
+     */
+    fun resolvePowerClass(): PowerClass {
+        val pt = powerType?.trim()?.uppercase().orEmpty()
+        if (pt.isNotEmpty()) {
+            if (pt.contains("DC")) return PowerClass.DC
+            if (pt.contains("AC")) return PowerClass.AC
+        }
+
+        val capacity = chargeCapacity?.trim()?.uppercase().orEmpty()
+        if (capacity.isNotEmpty()) {
+            if (capacity.contains("VDC")) return PowerClass.DC
+            if (capacity.contains("VAC")) return PowerClass.AC
+        }
+
+        val typeName = connectorType?.name?.trim()?.lowercase().orEmpty()
+        val typeId = connectorType?.id?.trim().orEmpty()
+        if (typeName.isNotEmpty() || typeId.isNotEmpty()) {
+            if (typeName.contains("combo") ||
+                typeName.contains("ccs") ||
+                typeName.contains("chademo") ||
+                typeId == "34"
+            ) {
+                return PowerClass.DC
+            }
+            if (typeName.contains("type 2") ||
+                typeName.contains("type2") ||
+                typeName.contains("mennekes")
+            ) {
+                return PowerClass.AC
+            }
+        }
+
+        val watts = HereModelMapper.exactPowerWatts(powerKw)
+        return when {
+            watts >= 20_000L && watts != 22_000L -> PowerClass.DC
+            watts > 0L -> PowerClass.AC
+            else -> PowerClass.UNKNOWN
+        }
+    }
+
+    /**
+     * Identifies whether this connector represents a DC fast charger (`>= 20kW`, excluding `22kW` AC).
      */
     val isDcCharging: Boolean
+        get() = resolvePowerClass() == PowerClass.DC
+
+    /**
+     * Identifies whether this connector is a car-compatible AC connector for regular nearby/favorites
+     * fallback mapping: includes `6.9kW`, `7.4kW`, `11kW`, and `22kW` (or explicitly labeled Type 2 /
+     * Mennekes AC connectors), while excluding low-power scooter-only outlets (`<= 3.7kW` unless
+     * explicitly Type 2 / car connector).
+     */
+    val isCarCompatibleAcConnector: Boolean
         get() {
-            if (powerType != null && !powerType.contains("DC", ignoreCase = true)) {
-                return false
-            }
-            return powerKw >= 20.0 && powerKw != 22.0
+            if (resolvePowerClass() == PowerClass.DC) return false
+            val watts = HereModelMapper.exactPowerWatts(powerKw)
+            val typeName = connectorType?.name?.trim()?.lowercase().orEmpty()
+            val isExplicitType2 = (typeName.contains("type 2") ||
+                typeName.contains("type2") ||
+                typeName.contains("mennekes")) && !typeName.contains("combo")
+            if (isExplicitType2) return true
+            return watts >= 6_900L && watts <= 22_000L
         }
 
     /**
-     * Identifies whether this connector represents a standard car AC charger (11kW or 22kW).
-     * Excludes low-power scooter AC chargers (e.g. 3.5kW, 7kW).
+     * Legacy helper for the dedicated `SmartFilterMode.AC` discovery endpoint
+     * (`fetchNearbyAvailableAcStations`), which strictly filters for 11kW or 22kW car AC ports.
      */
     val isCarAcCharging: Boolean
         get() {
-            if (powerType != null && powerType.contains("DC", ignoreCase = true)) {
-                return false
-            }
+            if (resolvePowerClass() == PowerClass.DC) return false
             val kw = powerKw
             return kw == 11.0 || kw == 22.0 || maxPowerLevel == 11.0 || maxPowerLevel == 22.0
         }
@@ -244,13 +311,36 @@ data class HereConnectorStatus(
     val cpoEvseId: String? = null,
     val cpoEvseEMI3Id: String? = null,
     val state: String = "UNKNOWN", // "AVAILABLE", "OCCUPIED", "OUT_OF_SERVICE", etc.
-    val physicalReference: String? = null
+    val physicalReference: String? = null,
+    val cpoConnectorId: String? = null,
+    val lastUpdateTimestamp: String? = null
 ) {
+    /**
+     * Single canonical mapper from raw HERE connector status string to [ConnectorAvailabilityState].
+     *
+     * Note: `"OUT_OF_SERVICE"` maps to per-connector [ConnectorAvailabilityState.UNAVAILABLE] so
+     * station-level aggregation resolves all-unavailable/out-of-service/faulted connectors strictly
+     * to [DepotAvailabilityStatus.OUT_OF_SERVICE] (`"OutOfService"`), distinct from `MAINTENANCE`
+     * (`"Maintaining"`).
+     */
+    fun toAvailabilityState(): ConnectorAvailabilityState {
+        return when (state.trim().uppercase()) {
+            "AVAILABLE" -> ConnectorAvailabilityState.AVAILABLE
+            "PREPARING", "CHARGING_PENDING" -> ConnectorAvailabilityState.PREPARING
+            "OCCUPIED", "CHARGING", "IN_USE" -> ConnectorAvailabilityState.CHARGING
+            "RESERVED" -> ConnectorAvailabilityState.RESERVED
+            "UNAVAILABLE", "BLOCKED", "OFFLINE", "OUT_OF_SERVICE" -> ConnectorAvailabilityState.UNAVAILABLE
+            "FAULTED", "ERROR" -> ConnectorAvailabilityState.FAULTED
+            "MAINTENANCE", "UNDER_MAINTENANCE" -> ConnectorAvailabilityState.MAINTENANCE
+            else -> ConnectorAvailabilityState.UNKNOWN
+        }
+    }
+
     val isAvailable: Boolean
-        get() = state.equals("AVAILABLE", ignoreCase = true)
+        get() = toAvailabilityState().isCountableAsAvailable
 
     val isOccupied: Boolean
-        get() = state.equals("OCCUPIED", ignoreCase = true)
+        get() = toAvailabilityState() == ConnectorAvailabilityState.CHARGING
 }
 
 /**
@@ -286,9 +376,35 @@ data class HerePowerTierAggregation(
 object HereModelMapper {
 
     /**
-     * Quantizes power rating into standard VinFast / EV power tiers (30kW, 60kW, 150kW, 250kW, 360kW).
+     * Converts a `Double` kW value into exact watts via [BigDecimal.valueOf] (canonical decimal string
+     * conversion, avoiding IEEE-754 binary constructor artifacts such as `6.9` becoming
+     * `6.900000000000000355...`).
      */
-    fun normalizeToPowerWatts(powerKw: Double): Long {
+    fun exactPowerWatts(powerKw: Double): Long {
+        if (!powerKw.isFinite() || powerKw <= 0.0) return 0L
+        return try {
+            BigDecimal.valueOf(powerKw)
+                .movePointRight(3)
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+                .coerceAtLeast(0L)
+        } catch (_: ArithmeticException) {
+            0L
+        }
+    }
+
+    /**
+     * Quantizes DC power ratings into standard VinFast / EV DC tiers (30kW, 60kW, 120kW, 150kW,
+     * 250kW, 360kW) while preserving exact watt ratings for fractional/AC tiers (`3.7kW -> 3700L`,
+     * `6.9kW -> 6900L`, `7.4kW -> 7400L`, `11.0kW -> 11000L`, `20.0kW -> 20000L`, `22.0kW -> 22000L`).
+     */
+    fun normalizeToPowerWatts(
+        powerKw: Double,
+        powerClass: PowerClass = PowerClass.UNKNOWN
+    ): Long {
+        if (!powerKw.isFinite() || powerKw <= 0.0) return 0L
+        val exact = exactPowerWatts(powerKw)
+        if (powerClass != PowerClass.DC) return exact
         val rounded = powerKw.roundToInt()
         return when (rounded) {
             in 25..35 -> 30_000L
@@ -297,34 +413,73 @@ object HereModelMapper {
             in 140..170 -> 150_000L
             in 230..270 -> 250_000L
             in 340..380 -> 360_000L
-            else -> (rounded * 1000L).coerceAtLeast(0L)
+            else -> exact
         }
     }
 
     /**
-     * Returns standard display label like "30kW", "60kW", "150kW".
+     * Returns exact display label like `"3.7kW"`, `"6.9kW"`, `"7.4kW"`, `"30kW"`, `"60kW"`, `"150kW"`.
      */
     fun getPowerLabel(powerWatts: Long): String {
-        val kw = powerWatts / 1000L
-        return "${kw}kW"
+        return formatPowerWattsLabel(powerWatts)
     }
 
     /**
-     * Aggregates connectors by power tier, computing available and total slots.
+     * Derives canonical [DepotAvailabilityStatus] from aggregated per-connector state counts
+     * and verified total plug count.
+     */
+    internal fun resolveDepotStatus(
+        stateCounts: Map<ConnectorAvailabilityState, Int>,
+        verifiedTotal: Int
+    ): DepotAvailabilityStatus {
+        if (verifiedTotal <= 0) return DepotAvailabilityStatus.UNKNOWN
+        val availableCount = maxOf(0, stateCounts[ConnectorAvailabilityState.AVAILABLE] ?: 0)
+        if (availableCount > 0) return DepotAvailabilityStatus.AVAILABLE
+
+        val maintenanceCount = maxOf(0, stateCounts[ConnectorAvailabilityState.MAINTENANCE] ?: 0)
+        if (maintenanceCount >= verifiedTotal) return DepotAvailabilityStatus.MAINTENANCE
+
+        val unavailableOrFaultedCount =
+            maxOf(0, stateCounts[ConnectorAvailabilityState.UNAVAILABLE] ?: 0) +
+                maxOf(0, stateCounts[ConnectorAvailabilityState.FAULTED] ?: 0)
+        if (unavailableOrFaultedCount >= verifiedTotal) return DepotAvailabilityStatus.OUT_OF_SERVICE
+
+        val busyOrPendingCount =
+            maxOf(0, stateCounts[ConnectorAvailabilityState.CHARGING] ?: 0) +
+                maxOf(0, stateCounts[ConnectorAvailabilityState.PREPARING] ?: 0) +
+                maxOf(0, stateCounts[ConnectorAvailabilityState.RESERVED] ?: 0)
+        if (busyOrPendingCount > 0) return DepotAvailabilityStatus.OCCUPIED
+
+        return DepotAvailabilityStatus.OCCUPIED
+    }
+
+    /**
+     * Filters connectors according to `dcOnly` / `carOnly` / `all` modes.
+     */
+    internal fun filterConnectors(
+        connectors: List<HereConnector>,
+        dcOnly: Boolean,
+        carOnly: Boolean
+    ): List<HereConnector> = when {
+        dcOnly -> connectors.filter { it.isDcCharging }
+        carOnly -> connectors.filter { it.isDcCharging || it.isCarCompatibleAcConnector }
+        else -> connectors
+    }
+
+    /**
+     * Aggregates connectors by exact normalized power tier, computing verified available and total
+     * slots without fabricating synthetic `total = 1` counts.
      */
     fun aggregatePowerTiers(
         connectors: List<HereConnector>,
         dcOnly: Boolean = true,
         carOnly: Boolean = true
     ): List<HerePowerTierAggregation> {
-        val filtered = when {
-            dcOnly -> connectors.filter { it.isDcCharging }
-            carOnly -> connectors.filter { it.isDcCharging || it.isCarAcCharging }
-            else -> connectors
-        }
+        val filtered = filterConnectors(connectors, dcOnly = dcOnly, carOnly = carOnly)
 
-        // Group connectors by normalized power tier watts
-        val grouped = filtered.groupBy { normalizeToPowerWatts(it.powerKw) }
+        val grouped = filtered.groupBy { conn ->
+            normalizeToPowerWatts(conn.powerKw, conn.resolvePowerClass())
+        }
 
         return grouped.map { (powerWatts, tierConnectors) ->
             var availableSum = 0
@@ -336,17 +491,22 @@ object HereModelMapper {
                 if (statuses.isNotEmpty()) {
                     for (status in statuses) {
                         totalSum++
-                        if (status.isAvailable) {
+                        if (status.toAvailabilityState().isCountableAsAvailable) {
                             availableSum++
                         }
                         status.cpoEvseEMI3Id?.takeIf { it.isNotBlank() }?.let { guns.add(it) }
                             ?: status.physicalReference?.takeIf { it.isNotBlank() }?.let { guns.add(it) }
+                            ?: status.cpoConnectorId?.takeIf { it.isNotBlank() }?.let { guns.add(it) }
                     }
                 } else {
-                    val avail = conn.numberOfAvailable ?: conn.connectorStatuses?.numberOfAvailable ?: 0
-                    val total = conn.numberOfConnectors ?: (if (avail > 0) avail else 1)
-                    availableSum += avail
-                    totalSum += total
+                    val explicitTotal = conn.numberOfConnectors?.takeIf { it > 0 }
+                    val explicitAvail = conn.numberOfAvailable ?: conn.connectorStatuses?.numberOfAvailable
+                    if (explicitTotal != null) {
+                        totalSum += explicitTotal
+                        if (explicitAvail != null) {
+                            availableSum += explicitAvail.coerceIn(0, explicitTotal)
+                        }
+                    }
                 }
             }
 
@@ -372,28 +532,43 @@ object HereModelMapper {
         dcOnly: Boolean = true,
         carOnly: Boolean = true
     ): Station {
-        val aggregations = aggregatePowerTiers(hereStation.allConnectors(), dcOnly = dcOnly, carOnly = carOnly)
+        val allConnectors = hereStation.allConnectors()
+        val relevantConnectors = filterConnectors(allConnectors, dcOnly = dcOnly, carOnly = carOnly)
+        val aggregations = aggregatePowerTiers(allConnectors, dcOnly = dcOnly, carOnly = carOnly)
         val powerPorts = aggregations.map { it.toDomainPowerPort() }
 
         val totalAvailable = powerPorts.sumOf { it.availablePlugs }
         val totalPlugs = powerPorts.sumOf { it.totalPlugs }
 
         val connectorsString = powerPorts.joinToString(", ") { it.label }
-        val allConnectors = hereStation.allConnectors()
-        val relevantConnectors = when {
-            dcOnly -> allConnectors.filter { it.isDcCharging }
-            carOnly -> allConnectors.filter { it.isDcCharging || it.isCarAcCharging }
-            else -> allConnectors
+
+        val aggregateStateCounts = LinkedHashMap<ConnectorAvailabilityState, Int>()
+        var verifiedTotal = 0
+        for (conn in relevantConnectors) {
+            val statuses = conn.allStatuses()
+            if (statuses.isNotEmpty()) {
+                for (status in statuses) {
+                    val state = status.toAvailabilityState()
+                    aggregateStateCounts[state] = (aggregateStateCounts[state] ?: 0) + 1
+                    verifiedTotal++
+                }
+            } else {
+                val explicitTotal = conn.numberOfConnectors?.takeIf { it > 0 } ?: continue
+                val explicitAvail = conn.numberOfAvailable ?: conn.connectorStatuses?.numberOfAvailable
+                verifiedTotal += explicitTotal
+                val avail = (explicitAvail ?: 0).coerceIn(0, explicitTotal)
+                if (avail > 0) {
+                    aggregateStateCounts[ConnectorAvailabilityState.AVAILABLE] =
+                        (aggregateStateCounts[ConnectorAvailabilityState.AVAILABLE] ?: 0) + avail
+                }
+                val unknownResidual = explicitTotal - avail
+                if (unknownResidual > 0) {
+                    aggregateStateCounts[ConnectorAvailabilityState.UNKNOWN] =
+                        (aggregateStateCounts[ConnectorAvailabilityState.UNKNOWN] ?: 0) + unknownResidual
+                }
+            }
         }
-        val allStatuses = relevantConnectors.flatMap { it.allStatuses() }
-        val allOutOfService = totalPlugs > 0 &&
-            allStatuses.isNotEmpty() &&
-            allStatuses.all { it.state.equals("OUT_OF_SERVICE", ignoreCase = true) }
-        val depotStatus = when {
-            allOutOfService -> "Out of Service"
-            totalPlugs > 0 && totalAvailable == 0 -> "Occupied"
-            else -> "Normal"
-        }
+        val depotStatus = resolveDepotStatus(aggregateStateCounts, verifiedTotal).toLegacyStationStatus()
 
         val domainId = hereStation.cpoId?.takeIf { it.isNotBlank() }
             ?: hereStation.id.ifBlank { "here_${hereStation.name.hashCode()}" }
