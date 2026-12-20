@@ -400,14 +400,16 @@ class EvcsTelemetryRepositoryAndStatsEngineTest {
         assertEquals(1, snapshot.telemetry.busyByKw[120])
         assertEquals("Dự kiến 1 xe sắp hoàn thành...", snapshot.telemetry.cleanForecast)
 
-        // 3. Port Statuses (Derived: available = total - busy)
+        // 3. Port Statuses (busy-only fallback without portsHtml never fabricates available or verified total ports)
         assertEquals(2, snapshot.portStatuses.size)
         val port120 = snapshot.portStatuses.find { it.kw == 120 }!!
         val port60 = snapshot.portStatuses.find { it.kw == 60 }!!
-        assertEquals(1, port120.availablePorts) // 2 total - 1 busy = 1 available
-        assertEquals(2, port120.totalPorts)
-        assertEquals(2, port60.availablePorts)  // 4 total - 2 busy = 2 available
-        assertEquals(4, port60.totalPorts)
+        assertEquals(0, port120.availablePorts)
+        assertEquals(1, port120.busyCount)
+        assertEquals(0, port120.totalPorts)
+        assertEquals(0, port60.availablePorts)
+        assertEquals(2, port60.busyCount)
+        assertEquals(0, port60.totalPorts)
 
         // 4. 24h Stats are null (Zero socket overhead)
         assertNull(snapshot.stats24h)

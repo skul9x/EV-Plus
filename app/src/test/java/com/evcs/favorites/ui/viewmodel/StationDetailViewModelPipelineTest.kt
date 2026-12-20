@@ -503,16 +503,9 @@ class StationDetailViewModelPipelineTest {
 
         viewModel.selectStationForDetail(stationWithoutPowers)
 
-        // Synchronous initial state should have parsed connector definitions
+        // Synchronous initial state must not fabricate port statuses from unverified connectors strings
         val syncState = viewModel.stationDetailState.value
-        assertEquals(2, syncState.portStatuses.size)
-        val port60 = syncState.portStatuses.find { it.kw == 60 }
-        assertNotNull(port60)
-        assertEquals(4, port60!!.totalPorts)
-
-        val port30 = syncState.portStatuses.find { it.kw == 30 }
-        assertNotNull(port30)
-        assertEquals(2, port30!!.totalPorts)
+        assertTrue(syncState.portStatuses.isEmpty())
 
         // Advance to verify enrichment
         advanceUntilIdle()

@@ -410,13 +410,13 @@ class HereFallbackStationModelAndNameResolutionTest {
         assertEquals("24/7", dcDomain.summary)
         assertEquals("Normal", dcDomain.depotStatus)
 
-        // dcOnly = false -> Car AC (22kW) included, 7kW scooter excluded
+        // dcOnly = false -> Car AC (22kW and 7kW) included
         val fullDomain = HereModelMapper.mapStationToDomain(hereStation, dcOnly = false)
-        assertEquals(3, fullDomain.powers.size)
+        assertEquals(4, fullDomain.powers.size)
         assertTrue("Contains 22kW AC port", fullDomain.powers.any { it.label == "22kW" })
-        assertFalse("Must NOT contain 7kW scooter port", fullDomain.powers.any { it.label == "7kW" })
-        assertEquals(5, fullDomain.totalAvailablePlugs) // 3 DC + 2 AC
-        assertEquals(6, fullDomain.totalPlugs) // 4 DC + 2 AC
+        assertTrue("Contains 7kW car AC port", fullDomain.powers.any { it.label == "7kW" })
+        assertEquals(6, fullDomain.totalAvailablePlugs) // 3 DC + 2 (22kW) + 1 (7kW)
+        assertEquals(7, fullDomain.totalPlugs) // 4 DC + 2 (22kW) + 1 (7kW)
         assertEquals("24/7", fullDomain.summary)
     }
 
@@ -450,7 +450,7 @@ class HereFallbackStationModelAndNameResolutionTest {
         val domain = HereModelMapper.mapStationToDomain(hereStation, dcOnly = true)
         assertEquals(0, domain.totalAvailablePlugs)
         assertEquals(0, domain.totalPlugs)
-        assertEquals("Normal", domain.depotStatus)
+        assertEquals("Unknown", domain.depotStatus)
         assertEquals("24/7", domain.summary)
     }
 

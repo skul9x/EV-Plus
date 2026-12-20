@@ -136,10 +136,10 @@ class HereAcDiscoveryAndHtmlNameResolutionEngineTest {
             hybridStation,
             dcOnly = false
         )
-        assertEquals(2, domainStation.powers.size)
+        assertEquals(3, domainStation.powers.size)
         assertTrue("Contains 60kW DC port", domainStation.powers.any { it.label == "60kW" })
         assertTrue("Contains 11kW AC port", domainStation.powers.any { it.label == "11kW" })
-        assertFalse("7kW port must be excluded from power list", domainStation.powers.any { it.label == "7kW" })
+        assertTrue("Contains 7kW car AC port in dcOnly=false mapping", domainStation.powers.any { it.label == "7kW" })
     }
 
     // =========================================================================

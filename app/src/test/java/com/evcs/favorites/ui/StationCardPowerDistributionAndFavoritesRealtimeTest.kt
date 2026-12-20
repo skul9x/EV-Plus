@@ -16,6 +16,7 @@ import com.evcs.favorites.domain.StationAccessTokens
 import com.evcs.favorites.domain.StationPortStatus
 import com.evcs.favorites.domain.StationRating
 import com.evcs.favorites.domain.StationTelemetry
+import com.evcs.favorites.domain.availability.StationAvailabilityStore
 import com.evcs.favorites.domain.location.LocationService
 import com.evcs.favorites.ui.components.StationCardHelper
 import com.evcs.favorites.ui.state.FavoritesUiState
@@ -152,7 +153,9 @@ class StationCardPowerDistributionAndFavoritesRealtimeTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel(): FavoritesViewModel {
+    private fun createViewModel(
+        availabilityStore: StationAvailabilityStore? = null
+    ): FavoritesViewModel {
         return FavoritesViewModel(
             repository = fakeEvcsRepo,
             authEngine = authEngine,
@@ -160,7 +163,8 @@ class StationCardPowerDistributionAndFavoritesRealtimeTest {
             dispatcher = testDispatcher,
             telemetryRepository = fakeTelemetryRepo,
             ioDispatcher = testDispatcher,
-            defaultDispatcher = testDispatcher
+            defaultDispatcher = testDispatcher,
+            availabilityStore = availabilityStore
         )
     }
 
@@ -309,16 +313,17 @@ class StationCardPowerDistributionAndFavoritesRealtimeTest {
         )
         fakeEvcsRepo.stationsToReturn = listOf(testStation)
 
-        val viewModel = createViewModel()
+        val viewModel = createViewModel(availabilityStore = StationAvailabilityStore())
         advanceUntilIdle()
 
-        // Configure telemetry for station detail coordinator
+        // Configure verified telemetry with portsHtml for station detail coordinator
         fakeTelemetryRepo.liveChargingResult = Result.success(
             StationTelemetry(
                 busyByKw = mapOf(120 to 1),
                 rawTicker = "Live 2",
                 cleanForecast = "Live 2",
-                isLocked = false
+                isLocked = false,
+                portsHtml = """<span class="port-pill">✧ 120kW trống 3/4 cổng</span>"""
             )
         )
 

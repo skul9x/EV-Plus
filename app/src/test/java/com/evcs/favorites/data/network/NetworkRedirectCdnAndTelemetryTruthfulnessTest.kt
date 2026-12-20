@@ -278,7 +278,8 @@ class NetworkRedirectCdnAndTelemetryTruthfulnessTest {
         )
         assertTrue(maintDerived.all { it.availablePorts == 0 })
 
-        // Duplicate 60kW PowerPorts aggregate (2 + 2 = 4) and 7400W rounds to 7kW; maintPorts=1 deducted
+        // Duplicate 60kW PowerPorts aggregate (2 + 2 = 4) and 7400W rounds to 7kW;
+        // maintPorts is NOT blindly subtracted from the highest kW tier
         val aggregatedDerived = StationTelemetryParser.derivePortStatuses(
             powers = ports,
             busyByKw = mapOf(60 to 1),
@@ -289,7 +290,7 @@ class NetworkRedirectCdnAndTelemetryTruthfulnessTest {
         val status60 = aggregatedDerived.first { it.kw == 60 }
         val status7 = aggregatedDerived.first { it.kw == 7 }
         assertEquals(4, status60.totalPorts)
-        assertEquals(2, status60.availablePorts) // 4 - 1 busy - 1 maint = 2
+        assertEquals(3, status60.availablePorts) // 4 - 1 busy = 3 (maintPorts not subtracted)
         assertEquals(1, status7.totalPorts)
         assertEquals(1, status7.availablePorts)
 
@@ -372,7 +373,7 @@ class NetworkRedirectCdnAndTelemetryTruthfulnessTest {
         )
         val mappedOos = HereModelMapper.mapStationToDomain(hereStationOutOfService)
         assertEquals(0, mappedOos.totalAvailablePlugs)
-        assertEquals("Out of Service", mappedOos.depotStatus)
+        assertEquals("OutOfService", mappedOos.depotStatus)
 
         // 5c. EvcsApiClient.searchStations fails on {"error":"invalid signature"} without "code"
         val baseUrl = serverA.url("/").toString().trimEnd('/')

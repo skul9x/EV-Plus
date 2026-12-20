@@ -258,7 +258,8 @@ object StationTelemetryParser {
                     appendParsedPillTier(byWatts, match, isMaintenance, isOffClass)
                 }
             }
-        } else {
+        }
+        if (byWatts.isEmpty()) {
             val plainText = WHITESPACE_REGEX.replace(
                 unescapeHtml(HTML_TAG_REGEX.replace(portsHtml, " ")),
                 " "

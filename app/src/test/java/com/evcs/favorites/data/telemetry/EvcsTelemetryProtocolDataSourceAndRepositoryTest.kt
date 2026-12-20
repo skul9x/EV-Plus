@@ -433,17 +433,17 @@ class EvcsTelemetryProtocolDataSourceAndRepositoryTest {
         assertEquals("u_integrity_secure_token_999", snapshot.uToken)
         assertEquals("u_integrity_secure_token_999", snapshot.telemetry.uToken)
 
-        // Verify port derivation
+        // Verify port derivation (busy-only fallback without portsHtml never fabricates available or verified total ports)
         val kw60Port = snapshot.portStatuses.find { it.kw == 60 }
         assertNotNull(kw60Port)
         assertEquals(2, kw60Port!!.busyCount)
-        assertEquals(2, kw60Port.availablePorts)
-        assertEquals(4, kw60Port.totalPorts)
+        assertEquals(0, kw60Port.availablePorts)
+        assertEquals(0, kw60Port.totalPorts)
 
         val kw120Port = snapshot.portStatuses.find { it.kw == 120 }
         assertNotNull(kw120Port)
         assertEquals(1, kw120Port!!.busyCount)
-        assertEquals(1, kw120Port.availablePorts)
-        assertEquals(2, kw120Port.totalPorts)
+        assertEquals(0, kw120Port.availablePorts)
+        assertEquals(0, kw120Port.totalPorts)
     }
 }
